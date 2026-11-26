@@ -1,4 +1,4 @@
-from typing import Tuple, Union
+from typing import Optional, Tuple, Union
 
 import numpy as np
 import shapely
@@ -413,6 +413,7 @@ def distance_to_convex_hull_boundary(
     ds_reference: xr.Dataset,
     grid_index_dim: str = "grid_index",
     include_convex_hull_mask: bool = False,
+    max_distance: Optional[float] = None,
 ) -> Union[xr.DataArray, Tuple[xr.DataArray, xr.DataArray]]:
     """
     For all points in `ds` that are external to the convex hull of the points in
@@ -422,10 +423,14 @@ def distance_to_convex_hull_boundary(
     1. Create a mask for the points in `ds` from the convex hull of the points
        in `ds_reference`.
     2. Find the points in `ds` that are external to the convex hull.
-    3. For each point in `ds` external to the convex hull, calculate the
-       minimum distance to the convex hull boundary. The distance is calculated
-       as the shortest distance to any of the arcs making up the convex hull
-       boundary.
+    3. If `max_distance` is given, skip points that are certainly further
+       than `max_distance` from the convex hull. The hull lies within a
+       spherical cap with centre `c` and radius `R`, so
+       `dist(p, hull) >= dist(p, c) - R`.
+    4. For each remaining point in `ds` external to the convex hull,
+       calculate the minimum distance to the convex hull boundary. The
+       distance is calculated as the shortest distance to any of the arcs
+       making up the convex hull boundary.
 
 
     Parameters
@@ -438,6 +443,11 @@ def distance_to_convex_hull_boundary(
         The name of the grid index dimension in `ds` and `ds_reference`.
     include_convex_hull_mask : bool, optional
         Whether to include the convex hull mask in the output.
+    max_distance : float, optional
+        If given, the distance (in radians) beyond which the exact distance is
+        not needed. Points that are certainly further away than this from the
+        convex hull boundary are assigned a distance of `np.inf`. All points
+        closer than `max_distance` get their exact distance.
 
     Returns
     -------
@@ -476,7 +486,17 @@ def distance_to_convex_hull_boundary(
     arc_starts = vertices
     arc_ends = np.roll(vertices, -1, axis=0)
 
-    mindist_to_ref = _min_distance_to_arcs(xyz, arc_starts, arc_ends)
+    mindist_to_ref = np.full(xyz.shape[0], np.inf)
+    if max_distance is None:
+        needs_distance = np.ones(xyz.shape[0], dtype=bool)
+    else:
+        centre, radius = _hull_centre_and_radius(vertices)
+        dist_to_centre = np.arccos(np.clip(xyz @ centre, -1.0, 1.0))
+        needs_distance = dist_to_centre - radius <= max_distance
+
+    mindist_to_ref[needs_distance] = _min_distance_to_arcs(
+        xyz[needs_distance], arc_starts, arc_ends
+    )
 
     da_mindist_to_ref = xr.DataArray(
         mindist_to_ref, coords=ds_exterior_lat.coords, dims=ds_exterior_lat.dims
@@ -567,14 +587,15 @@ def crop_with_convex_hull(
             )
         da_mask = create_convex_hull_mask(ds=ds, ds_reference=ds_reference)
     else:
+        max_dist_radians = margin_thickness * np.pi / 180.0
         da_min_dist_to_ref, da_ch_mask = distance_to_convex_hull_boundary(
             ds,
             ds_reference,
             grid_index_dim=grid_index_dim,
             include_convex_hull_mask=True,
+            max_distance=max_dist_radians,
         )
 
-        max_dist_radians = margin_thickness * np.pi / 180.0
         da_boundary_mask = da_min_dist_to_ref < max_dist_radians
 
         if not include_interior_points:

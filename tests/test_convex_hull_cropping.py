@@ -369,6 +369,18 @@ def test_vectorized_cropping_matches_reference(seed):
     )
     np.testing.assert_allclose(da_dist.values, dist_reference, rtol=0, atol=1e-9)
 
+    # with `max_distance` points further away may be skipped (set to inf), but
+    # all points within `max_distance` must keep their exact distance
+    max_distance = np.deg2rad(rng.uniform(0.5, 5.0))
+    da_dist_filtered = cropping.distance_to_convex_hull_boundary(
+        ds=ds, ds_reference=ds_ref, max_distance=max_distance
+    )
+    within = dist_reference < max_distance
+    np.testing.assert_allclose(
+        da_dist_filtered.values[within], dist_reference[within], rtol=0, atol=1e-9
+    )
+    assert np.all(da_dist_filtered.values[~within] >= max_distance - 1e-9)
+
 
 def test_shortest_distance_to_arc_vectorized_and_degenerate():
     """

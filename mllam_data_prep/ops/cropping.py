@@ -1,6 +1,7 @@
 from typing import Tuple, Union
 
 import numpy as np
+import shapely
 import spherical_geometry as sg
 import xarray as xr
 from spherical_geometry.polygon import SphericalPolygon
@@ -57,11 +58,125 @@ def _lonlat_to_xyz(lon: np.ndarray, lat: np.ndarray) -> np.ndarray:
     return np.stack(sg.vector.lonlat_to_vector(lon, lat), axis=-1)
 
 
+def _convex_hull_vertices(hull: SphericalPolygon) -> np.ndarray:
+    """
+    Get the vertices of a convex hull as (x, y, z) unit vectors, without the
+    closing point (spherical_geometry returns the boundary as a closed ring,
+    i.e. with the first point repeated as the last).
+
+    Parameters
+    ----------
+    hull : SphericalPolygon
+        The convex hull.
+
+    Returns
+    -------
+    np.ndarray, shape (n_vertices, 3)
+        The vertices of the convex hull.
+    """
+    hull_lon, hull_lat = next(hull.to_lonlat())
+    vertices = _lonlat_to_xyz(np.asarray(hull_lon), np.asarray(hull_lat))
+    if len(vertices) > 1 and np.allclose(vertices[0], vertices[-1]):
+        vertices = vertices[:-1]
+    return vertices
+
+
+def _hull_centre_and_radius(vertices: np.ndarray) -> Tuple[np.ndarray, float]:
+    """
+    Compute a centre direction for the convex hull and the angular radius of a
+    spherical cap around this centre that contains the hull.
+
+    The centre is the normalised mean of the hull vertices. The hull must fit
+    within the open hemisphere around this centre, which is required for the
+    convex hull to be well-defined and for the gnomonic projection used in
+    `create_convex_hull_mask`.
+
+    Parameters
+    ----------
+    vertices : np.ndarray, shape (n_vertices, 3)
+        The vertices of the convex hull.
+
+    Returns
+    -------
+    centre : np.ndarray, shape (3,)
+        The centre direction (unit vector).
+    radius : float
+        The angular radius (in radians) of the spherical cap around `centre`
+        that contains all the vertices (and therefore the whole hull).
+    """
+    centre = vertices.mean(axis=0)
+    norm = np.linalg.norm(centre)
+    if norm < _DEGENERATE_ARC_TOLERANCE:
+        raise ValueError(
+            "Could not determine a centre for the convex hull of the reference "
+            "domain. The reference domain must fit within a hemisphere."
+        )
+    centre = centre / norm
+
+    cos_vertex_to_centre = vertices @ centre
+    if np.any(cos_vertex_to_centre <= _DEGENERATE_ARC_TOLERANCE):
+        raise ValueError(
+            "The convex hull of the reference domain does not fit within a "
+            "hemisphere. Cropping with a convex hull requires the reference "
+            "(interior) domain to fit within a hemisphere."
+        )
+    radius = float(np.arccos(np.clip(cos_vertex_to_centre.min(), -1.0, 1.0)))
+    return centre, radius
+
+
+def _gnomonic_projection(
+    xyz: np.ndarray, centre: np.ndarray
+) -> Tuple[np.ndarray, np.ndarray]:
+    """
+    Project points on the unit sphere onto the plane tangent to the sphere at
+    `centre` (gnomonic projection). Great circles map to straight lines in this
+    projection, so a spherical polygon that lies within the hemisphere around
+    `centre` maps exactly to a planar polygon.
+
+    Only points with `xyz @ centre > 0` have a meaningful projection; the
+    projected coordinates of other points should be ignored.
+
+    Parameters
+    ----------
+    xyz : np.ndarray, shape (n_points, 3)
+        Points on the unit sphere.
+    centre : np.ndarray, shape (3,)
+        Unit vector defining the projection centre.
+
+    Returns
+    -------
+    np.ndarray, shape (n_points, 2)
+        The projected coordinates.
+    np.ndarray, shape (n_points,)
+        The cosine of the angle between each point and `centre`.
+    """
+    # build an orthonormal basis (e1, e2) for the tangent plane at `centre`,
+    # starting from the axis least aligned with `centre`
+    axis = np.zeros(3)
+    axis[np.argmin(np.abs(centre))] = 1.0
+    e1 = np.cross(centre, axis)
+    e1 /= np.linalg.norm(e1)
+    e2 = np.cross(centre, e1)
+
+    cos_to_centre = xyz @ centre
+    with np.errstate(divide="ignore", invalid="ignore"):
+        projected = (xyz @ np.stack([e1, e2], axis=1)) / cos_to_centre[:, None]
+    return projected, cos_to_centre
+
+
 def create_convex_hull_mask(ds: xr.Dataset, ds_reference: xr.Dataset) -> xr.DataArray:
     """
     Create a grid-point mask for lat/lon coordinates in `da` indicating which
     points are interior to the convex hull of the lat/lon coordinates of
     `da_ref`.
+
+    The containment test is done by projecting both the hull vertices and the
+    grid points with a gnomonic projection centred on the hull. Since great
+    circles map to straight lines in this projection, the spherical convex
+    hull maps exactly to a planar polygon, and the containment test can be
+    done for all points at once with `shapely.contains_xy`. Points on the far
+    side of the projection centre are always outside the hull. This requires
+    the reference domain to fit within a hemisphere.
 
     Parameters
     ----------
@@ -90,10 +205,26 @@ def create_convex_hull_mask(ds: xr.Dataset, ds_reference: xr.Dataset) -> xr.Data
 
     chull_lam = SphericalPolygon.convex_hull(da_ref_xyz.values)
 
-    # call .load() to avoid using dask arrays in the following apply_ufunc
-    da_interior_mask = xr.apply_ufunc(
-        chull_lam.contains_lonlat, da_lon.load(), da_lat.load(), vectorize=True
-    ).astype(bool)
+    vertices = _convex_hull_vertices(chull_lam)
+    centre, radius = _hull_centre_and_radius(vertices)
+
+    hull_xy, _ = _gnomonic_projection(vertices, centre)
+    hull_polygon = shapely.Polygon(hull_xy)
+    shapely.prepare(hull_polygon)
+
+    # only points within the spherical cap around the hull centre can be
+    # inside the hull, so only those need the containment test
+    xyz = _lonlat_to_xyz(da_lon.values.ravel(), da_lat.values.ravel())
+    pts_xy, cos_to_centre = _gnomonic_projection(xyz, centre)
+    in_cap = cos_to_centre >= np.cos(radius) - _DEGENERATE_ARC_TOLERANCE
+    interior_mask = np.zeros(xyz.shape[0], dtype=bool)
+    interior_mask[in_cap] = shapely.contains_xy(
+        hull_polygon, pts_xy[in_cap, 0], pts_xy[in_cap, 1]
+    )
+
+    da_interior_mask = xr.DataArray(
+        interior_mask.reshape(da_lon.shape), coords=da_lon.coords, dims=da_lon.dims
+    )
     da_interior_mask.attrs[
         "long_name"
     ] = "contained in convex hull of source dataset (da_ref)"
@@ -414,6 +545,8 @@ def crop_with_convex_hull(
     │  :  └──────────────────────────┘     │
     │  :... margin width                   │
     └──────────────────────────────────────┘
+
+    The reference domain must fit within a hemisphere.
 
     Parameters
     ----------

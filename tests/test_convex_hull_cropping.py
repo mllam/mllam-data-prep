@@ -404,3 +404,26 @@ def test_shortest_distance_to_arc_vectorized_and_degenerate():
     np.testing.assert_allclose(
         dist_degenerate, np.arccos(np.clip(points @ starts[0], -1, 1))
     )
+
+
+def test_convex_hull_mask_requires_hemisphere():
+    """
+    A reference domain that doesn't fit within a hemisphere raises an error.
+    """
+    lon_ref, lat_ref = np.meshgrid(np.linspace(-170, 170, 20), np.linspace(-60, 60, 10))
+    ds_ref = xr.Dataset(
+        coords=dict(
+            grid_index_ref=np.arange(lon_ref.size),
+            lon=("grid_index_ref", lon_ref.ravel()),
+            lat=("grid_index_ref", lat_ref.ravel()),
+        )
+    )
+    ds = xr.Dataset(
+        coords=dict(
+            grid_index=np.arange(3),
+            lon=("grid_index", [0.0, 10.0, 20.0]),
+            lat=("grid_index", [0.0, 10.0, 20.0]),
+        )
+    )
+    with pytest.raises(ValueError, match="hemisphere"):
+        cropping.create_convex_hull_mask(ds=ds, ds_reference=ds_ref)

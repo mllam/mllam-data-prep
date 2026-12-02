@@ -1,6 +1,6 @@
 """Collection of operators handling projection information."""
 
-from typing import Any, Dict, List, Tuple, Union
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 import pyproj
 import xarray as xr
@@ -232,7 +232,7 @@ def validate_projection_consistency(
     return
 
 
-def get_projection_crs(ds: xr.Dataset) -> Dict[str, Any]:
+def get_projection_crs(ds: xr.Dataset) -> Optional[Dict[str, Any]]:
     """Get the projection information from the dataset.
 
     Parameters
@@ -247,9 +247,10 @@ def get_projection_crs(ds: xr.Dataset) -> Dict[str, Any]:
 
     Returns
     -------
-    Dict[str, Any]
+    Dict[str, Any] or None
         Projection information as a dictionary with the projection
-        variable names as keys and the projection attributes as values
+        variable names as keys and the projection attributes as values,
+        or None if no projection information is found
     """
     vars_w_proj = _get_projection_mappings(ds)
     proj_vars = set(proj for sublist in vars_w_proj.values() for proj in sublist)
@@ -266,12 +267,13 @@ def get_projection_crs(ds: xr.Dataset) -> Dict[str, Any]:
             f"Variables {vars_wo_proj} do not have a projection defined in the dataset {ds.encoding.get('source',None)}"
         )
 
-    crss = {}
+    crss: Dict[str, Any] = {}
     for crs in crss:
         crss[crs] = ds[crs].attrs  # pyproj.CRS.from_cf(ds[proj].attrs)
 
     if crss:
         return crss
+    return None
 
 
 def get_latitude_longitude_from_projection(

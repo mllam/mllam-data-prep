@@ -325,7 +325,7 @@ def create_dataset(
     # validate projections across input datasets
     if projections:
         try:
-            validate_projection_consistency(projections.values())
+            validate_projection_consistency(list(projections.values()))
         except ProjectionInconsistencyWarning as e:
             logger.warning(f"Projection information might be ambiguous: {e}")
         projection = pyproj.CRS.from_cf(list(projections.values())[0])

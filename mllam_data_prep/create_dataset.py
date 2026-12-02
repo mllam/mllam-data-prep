@@ -2,17 +2,27 @@ import datetime
 import shutil
 from collections import defaultdict
 from pathlib import Path
+from typing import Optional, Union
 
 import numpy as np
 import pyproj
 import xarray as xr
+import yaml
 import zarr
 from loguru import logger
 from packaging.version import Version
 
+from mllam_data_prep.ops import selection
+
 from . import __version__
-from .config import Config, InvalidConfigException
+from .config import (
+    Config,
+    InvalidConfigException,
+    UnsupportedMllamDataPrepVersion,
+    find_config_differences,
+)
 from .ops.chunking import chunk_dataset
+from .ops.cropping import crop_with_convex_hull
 from .ops.derive_variable import derive_variable
 from .ops.loading import load_input_dataset
 from .ops.mapping import map_dims_and_variables
@@ -103,17 +113,27 @@ def _merge_dataarrays_by_target(dataarrays_by_target):
         ds = xr.merge(dataarrays, join="exact")
     except ValueError as ex:
         if ex.args[0].startswith("cannot align objects with join='exact'"):
+
+            def _summarize(da):
+                dims = ", ".join([f"{k}: {v}" for k, v in da.sizes.items()])
+                return f"{da.name} ({dims})\n{da.coords}"
+
+            coord_summaries = "\n".join([_summarize(da) for da in dataarrays])
             raise InvalidConfigException(
-                f"Couldn't merge together the dataarrays for all targets ({', '.join(dataarrays_by_target.keys())})"
-                f" This is likely because the dataarrays have different dimensions or coordinates."
-                " Maybe you need to give the 'feature' dimension a unique name for each target variable?"
+                f"Couldn't merge together the dataarrays for all targets ({', '.join(dataarrays_by_target.keys())}). "
+                "This is likely because the dataarrays have different dimensions or coordinates. "
+                f"Dataarray coords:\n{coord_summaries}"
+                "Maybe you need to give the 'feature' dimension a unique name for each target variable?"
             ) from ex
         else:
             raise ex
     return ds
 
 
-def create_dataset(config: Config):
+def create_dataset(
+    config: Config,
+    config_dir: Optional[Path] = None,
+):
     """
     Create a dataset from the input datasets specified in the config file.
 
@@ -134,12 +154,30 @@ def create_dataset(config: Config):
             f" {', '.join(SUPPORTED_CONFIG_VERSIONS)} are supported by mllam-data-prep "
             f"v{__version__}."
         )
-    if config.schema_version == "v0.2.0" and config.extra is not None:
+    if config.schema_version == "v0.2.0" and config.extra:
         raise ValueError(
             "Config schema version v0.2.0 does not support the `extra` field. Please "
             "update the schema version used in your config to v0.5.0."
         )
 
+    # Parse the interior domain config early if domain cropping is enabled,
+    # so that we can alert the user quickly if the config is invalid.
+    ds_interior_domain = None
+    interior_config_dir = None
+    config_interior_domain = None
+
+    if config.output.domain_cropping is not None:
+        interior_config_path = Path(
+            config.output.domain_cropping.interior_dataset_config_path
+        )
+
+        if not interior_config_path.is_absolute() and config_dir is not None:
+            interior_config_path = config_dir / interior_config_path
+
+        interior_config_path = interior_config_path.resolve()
+
+        config_interior_domain = Config.from_yaml_file(file=interior_config_path)
+        interior_config_dir = interior_config_path.parent
     output_config = config.output
     output_coord_ranges = output_config.coord_ranges
     chunking_config = config.output.chunking
@@ -164,11 +202,12 @@ def create_dataset(config: Config):
         except Exception as ex:
             raise Exception(f"Error loading dataset {dataset_name} from {path}") from ex
 
-        # Initialize the output dataset and add dimensions
+        if input_config.coord_ranges is not None:
+            ds_input = selection.select_by_kwargs(ds_input, **input_config.coord_ranges)
+
+        # Initialize the output dataset
         ds = xr.Dataset()
         ds.attrs.update(ds_input.attrs)
-        for dim in ds_input.dims:
-            ds = ds.assign_coords({dim: ds_input.coords[dim]})
 
         if selected_variables:
             logger.info(f"Extracting selected variables from dataset {dataset_name}")
@@ -194,6 +233,7 @@ def create_dataset(config: Config):
                     ds=ds_input,
                     derived_variable=derived_variable,
                     chunking=chunking_config,
+                    target_dims=expected_input_var_dims,
                 )
 
         _check_dataset_attributes(
@@ -233,8 +273,9 @@ def create_dataset(config: Config):
             projections.update(projection_crs)
 
         # TODO: remove this once grid_mapping is set in config file
-        for var in ds.data_vars:
-            ds[var].attrs["grid_mapping"] = list(projection_crs.keys())[0]
+        if projection_crs is not None:
+            for var in ds.data_vars:
+                ds[var].attrs["grid_mapping"] = list(projection_crs.keys())[0]
 
         dim_mapping = input_config.dim_mapping
 
@@ -269,11 +310,15 @@ def create_dataset(config: Config):
 
         # only need to do selection for the coordinates that the input dataset actually has
         if output_coord_ranges is not None:
-            selection_kwargs = {}
-            for dim in output_dims:
-                if dim in output_coord_ranges:
-                    selection_kwargs[dim] = output_coord_ranges[dim]
-            da_target = select_by_kwargs(da_target, **selection_kwargs)
+            # Use a temporary dict to apply selection on coordinate ranges to avoid
+            # modifying the original ranges given in the config. This is needed because
+            # static features, for example, do not have a time dimension. Hence, the time
+            # based selection returns an empty dictionary, which should not overwrite the
+            # selection for the other variables.
+            output_coord_ranges_tmp = {
+                k: w for k, w in output_coord_ranges.items() if k in output_dims
+            }
+            da_target = select_by_kwargs(da_target, **output_coord_ranges_tmp)
 
         dataarrays_by_target[target_output_var].append(da_target)
 
@@ -340,6 +385,36 @@ def create_dataset(config: Config):
         )
         ds["splits"] = da_splits
 
+    # ensure any dimensions for which coordinate values aren't yet set that
+    # these are given integer values. This will for example apply when stacking
+    # (x, y)-coordinates to a grid-index coordinate. These need unique values
+    # for later reference.
+    for d in ds.dims:
+        if d not in ds.coords:
+            ds[d] = np.arange(ds[d].size)
+
+    if config.output.domain_cropping is not None:
+        domain_cropping = config.output.domain_cropping
+
+        assert config_interior_domain is not None
+
+        ds_interior_domain = create_dataset(
+            config=config_interior_domain,
+            config_dir=interior_config_dir,
+        )
+        logger.info(
+            f"Cropping dataset using convex hull "
+            f"({'including' if domain_cropping.include_interior_points else 'excluding'} interior points "
+            f"and including margin of {domain_cropping.margin_width_degrees} degrees) "
+            f"of {config.output.domain_cropping.interior_dataset_config_path} dataset "
+        )
+        ds = crop_with_convex_hull(
+            ds=ds,
+            ds_reference=ds_interior_domain,
+            margin_thickness=domain_cropping.margin_width_degrees,
+            include_interior_points=domain_cropping.include_interior_points,
+        )
+
     # add the projection information to the dataset
     if projections:
         ds[projections.keys()] = xr.DataArray(0, attrs=projection.to_cf()).astype(
@@ -356,14 +431,21 @@ def create_dataset(config: Config):
         "created_with"
     ] = "mllam-data-prep (https://github.com/mllam/mllam-data-prep)"
     ds.attrs["mdp_version"] = f"v{__version__}"
+    ds.attrs["creation_config"] = config.to_yaml()
 
     return ds
 
 
-def create_dataset_zarr(fp_config, fp_zarr: str = None):
+def create_dataset_zarr(
+    fp_config: Path,
+    fp_zarr: Optional[Union[str, Path]] = None,
+    overwrite: str = "always",
+):
     """
-    Create a dataset from the input datasets specified in the config file and write it to a zarr file.
-    The path to the zarr file is the same as the config file, but with the extension changed to '.zarr'.
+    Create a dataset from the input datasets specified in the config file and
+    write it to a zarr dataset. The path to the zarr dataset is the same as the
+    config file (unless `fp_zarr` is provided), but with the extension changed
+    to '.zarr'.
 
     Parameters
     ----------
@@ -372,20 +454,84 @@ def create_dataset_zarr(fp_config, fp_zarr: str = None):
     fp_zarr : Path, optional
         The path to the zarr file to write the dataset to. If not provided, the zarr file will be written
         to the same directory as the config file with the extension changed to '.zarr'.
+    overwrite : str, optional
+        How to handle an existing dataset at the provided path. Options are:
+        - "always": Always delete the existing dataset (default)
+        - "never": Never delete the existing dataset
+        - "on_config_change": Only delete the existing dataset if the configuration has changed
     """
     config = Config.from_yaml_file(file=fp_config)
 
-    ds = create_dataset(config=config)
-
-    logger.info("Writing dataset to zarr")
     if fp_zarr is None:
         fp_zarr = fp_config.parent / fp_config.name.replace(".yaml", ".zarr")
     else:
         fp_zarr = Path(fp_zarr)
 
     if fp_zarr.exists():
-        logger.info(f"Removing existing dataset at {fp_zarr}")
-        shutil.rmtree(fp_zarr)
+        if overwrite == "never":
+            ds_existing = xr.open_zarr(fp_zarr)
+            try:
+                config_differences = find_config_differences(
+                    config=config, ds_existing=ds_existing
+                )
+            except UnsupportedMllamDataPrepVersion:
+                config_differences = None
+
+            ex_str = (
+                f"There already exists a dataset at {fp_zarr}, and the overwrite option is set to 'never'. "
+                "Either delete the existing dataset or set overwrite='always' to overwrite it. "
+            )
+            # try and parse the differences in the config in case the existing
+            # dataset was created with a supported version
+            if config_differences:
+                ex_str += (
+                    "The existing dataset was created with a different configuration than the current one. "
+                    "Differences between existing and new configuration: \n"
+                    f"{yaml.dump(config_differences, default_flow_style=False)}"
+                )
+            raise FileExistsError(ex_str)
+        elif overwrite == "on_config_change":
+            try:
+                ds_existing = xr.open_zarr(fp_zarr)
+                config_differences = find_config_differences(
+                    config=config, ds_existing=ds_existing
+                )
+            except UnsupportedMllamDataPrepVersion as ex:
+                raise FileExistsError(
+                    f"There already exists a dataset at {fp_zarr}, however it was created with an older version of mllam-data-prep "
+                    "and so doesn't contain a record of the configuration used to create it. Either delete the existing dataset or "
+                    "set overwrite='always' to overwrite it."
+                ) from ex
+
+            if config_differences:
+                logger.info(
+                    "The existing dataset was created with a different configuration than the current one."
+                )
+                diff_yaml = yaml.dump(config_differences, default_flow_style=False)
+                logger.info(
+                    f"Differences between existing and new configuration:\n{diff_yaml}"
+                )
+                logger.info(f"Removing existing dataset at {fp_zarr}")
+                shutil.rmtree(fp_zarr)
+            else:
+                logger.info(
+                    f"Skipping creation of writing of dataset to {fp_zarr} as the configuration is unchanged"
+                )
+                return
+        elif overwrite == "always":
+            logger.info(f"Removing existing dataset at {fp_zarr}")
+            shutil.rmtree(fp_zarr)
+        else:
+            raise NotImplementedError(
+                f"Unsupported overwrite option {overwrite}. Options are 'always', 'never', or 'on_config_change'"
+            )
+
+    ds = create_dataset(
+        config=config,
+        config_dir=Path(fp_config).resolve().parent,
+    )
+
+    logger.info("Writing dataset to zarr")
 
     # use zstd compression since it has a good balance of speed and compression ratio
     # https://engineering.fb.com/2016/08/31/core-infra/smaller-and-faster-data-compression-with-zstandard/
@@ -396,7 +542,8 @@ def create_dataset_zarr(fp_config, fp_zarr: str = None):
         compressor = Blosc(cname="zstd", clevel=1, shuffle=Blosc.BITSHUFFLE)
         encoding = {v: {"compressor": compressor} for v in ds.data_vars}
 
-    ds.to_zarr(fp_zarr, consolidated=True, mode="w", encoding=encoding)
+    # default mode to "w-" so that an error is raised if the dataset already exists
+    ds.to_zarr(fp_zarr, consolidated=True, mode="w-", encoding=encoding)
     logger.info(f"Wrote training-ready dataset to {fp_zarr}")
 
     logger.info(ds)

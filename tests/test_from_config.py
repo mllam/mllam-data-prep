@@ -13,6 +13,22 @@ import tests.data as testdata
 import tests.test_config as testconfig
 
 
+def _find_example_config_files():
+    fps = Path(__file__).parent.parent.glob("example.*.yaml")
+    examples = {fp.name.split(".")[1]: fp for fp in fps}
+    return examples
+
+
+EXAMPLE_YAML_FILES = _find_example_config_files()
+
+
+@pytest.mark.parametrize("example_name", EXAMPLE_YAML_FILES.keys())
+def test_yaml_example(example_name):
+    fp_config = EXAMPLE_YAML_FILES[example_name]
+    with tempfile.TemporaryDirectory(suffix=".zarr") as tmpdir:
+        mdp.create_dataset_zarr(fp_config=fp_config, fp_zarr=tmpdir)
+
+
 def test_gen_data():
     tmpdir = tempfile.TemporaryDirectory()
     testdata.create_data_collection(
@@ -368,6 +384,7 @@ def test_requirement_of_single_projection(projection: Dict):
         mdp.create_dataset(config=config)
 
 
+@pytest.mark.slow
 def test_danra_example():
     fp_config = Path(__file__).parent.parent / "example.danra.yaml"
     with tempfile.TemporaryDirectory(suffix=".zarr") as tmpdir:
@@ -447,6 +464,7 @@ def find_config_revision_examples():
     return examples.values()
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("fp_example", find_config_revision_examples())
 def test_config_revision_examples(fp_example):
     """
@@ -460,3 +478,14 @@ def test_config_revision_examples(fp_example):
     shutil.copy(fp_example, fp_config_copy)
 
     mdp.create_dataset_zarr(fp_config=fp_config_copy)
+
+
+def test_sliced_dataset_can_instantiate_with_right_dimensions():
+    """
+    The sliced example has a 10x10 km slice, so there should be 4x4 = 16 points herekj.
+    """
+    fp = "tests/resources/sliced_example.danra.yaml"
+    config = mdp.Config.from_yaml(open(fp))
+    ds = mdp.create_dataset(config)
+    # We pick a 10x10km slice of the data which should result in 16 grid points.
+    assert ds.state.shape == (2, 49, 16)

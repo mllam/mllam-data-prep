@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [unreleased](https://github.com/mllam/mllam-data-prep/compare/v0.7.0...HEAD)
 
+### Added
+- add Dependabot config to keep GitHub Actions and pre-commit hooks up to date [\#128](https://github.com/mllam/mllam-data-prep/pull/128) @observingClouds
+
 ### Changed
 - consider full time information for derived calculation of TOA radiation [\#84](https://github.com/mllam/mllam-data-prep/pull/84) @observingClouds
 

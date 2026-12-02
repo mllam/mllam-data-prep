@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [unreleased](https://github.com/mllam/mllam-data-prep/compare/v0.7.0...HEAD)
 
 ### Changed
+- speed up the distance calculation to the convex hull boundary when cropping: vectorized over the hull arcs and computed in chunks over the grid points to bound memory use. Arcs with identical endpoints no longer give NaNs [\#131](https://github.com/mllam/mllam-data-prep/pull/131) @observingClouds
+- speed up the convex hull containment test when cropping by using a gnomonic projection and `shapely.contains_xy` for all points at once. Adds `shapely` as a dependency. The reference domain must fit within a hemisphere, and a clear error is now raised otherwise [\#132](https://github.com/mllam/mllam-data-prep/pull/132) @observingClouds
 - consider full time information for derived calculation of TOA radiation [\#84](https://github.com/mllam/mllam-data-prep/pull/84) @observingClouds
 
 ### Fixes

@@ -1,9 +1,13 @@
 import copy
 import tempfile
+import warnings
 from pathlib import Path
 
 import numpy as np
 import pytest
+import spherical_geometry as sg
+import xarray as xr
+from spherical_geometry.polygon import SphericalPolygon
 
 import mllam_data_prep as mdp
 import mllam_data_prep.config as mdp_config
@@ -257,3 +261,169 @@ def test_crop_era5_with_generated_lam_domain():
         assert var in ds_cropped.data_vars
         for coord in ds_uncropped[var].coords:
             assert coord in ds_cropped[var].coords
+
+
+def _reference_convex_hull_mask(lon, lat, lon_ref, lat_ref):
+    """
+    Reference implementation of the convex hull mask, testing each point
+    individually with `spherical_geometry`'s `SphericalPolygon.contains_lonlat`.
+    """
+    xyz_ref = np.stack(sg.vector.lonlat_to_vector(lon_ref, lat_ref), axis=-1)
+    hull = SphericalPolygon.convex_hull(xyz_ref)
+    return np.array([hull.contains_lonlat(lo, la) for lo, la in zip(lon, lat)])
+
+
+def _reference_shortest_distance_to_arc(point, arc_start, arc_end):
+    """
+    Reference (unvectorized) distance from points to a single arc, as
+    implemented before vectorizing over arcs.
+    """
+    normal = np.cross(arc_start, arc_end)
+    normal = normal / np.linalg.norm(normal)
+    projection = point - np.dot(point, normal)[:, None] * normal
+    projected = projection / np.linalg.norm(projection, axis=1)[:, None]
+    angle_to_projection = np.arccos(np.clip(np.sum(point * projected, axis=1), -1, 1))
+    is_between = (np.dot(np.cross(arc_start, projected), normal) >= 0) & (
+        np.dot(np.cross(projected, arc_end), normal) >= 0
+    )
+    dist_start = np.arccos(np.clip(np.dot(point, arc_start), -1, 1))
+    dist_end = np.arccos(np.clip(np.dot(point, arc_end), -1, 1))
+    return np.where(is_between, angle_to_projection, np.minimum(dist_start, dist_end))
+
+
+def _random_lam_and_outer_points(rng):
+    """
+    Create a random regional (LAM) lat/lon grid somewhere on the globe and a
+    set of points around it (plus some anywhere on the globe).
+    """
+    lon0, lat0 = rng.uniform(-180, 180), rng.uniform(-70, 70)
+    width, height = rng.uniform(1, 40), rng.uniform(1, 30)
+    lon_ref, lat_ref = np.meshgrid(
+        np.linspace(lon0 - width / 2, lon0 + width / 2, 15),
+        np.linspace(lat0 - height / 2, lat0 + height / 2, 12),
+    )
+    lon_ref = lon_ref + rng.normal(0, 0.05, lon_ref.shape)
+
+    n_near, n_global = 1500, 300
+    lon = np.concatenate(
+        [lon0 + rng.uniform(-width, width, n_near), rng.uniform(-180, 180, n_global)]
+    )
+    lat = np.concatenate(
+        [
+            np.clip(lat0 + rng.uniform(-height, height, n_near), -90, 90),
+            rng.uniform(-90, 90, n_global),
+        ]
+    )
+
+    def _as_dataset(lon, lat):
+        return xr.Dataset(
+            coords=dict(
+                grid_index=np.arange(lon.size),
+                lon=("grid_index", lon.ravel()),
+                lat=("grid_index", lat.ravel()),
+            )
+        )
+
+    return _as_dataset(lon_ref, lat_ref), _as_dataset(lon, lat)
+
+
+@pytest.mark.parametrize("seed", range(5))
+def test_vectorized_cropping_matches_reference(seed):
+    """
+    Check that the vectorized convex hull mask and distance calculation give
+    the same results as the per-point / per-arc reference implementation on
+    random domains.
+    """
+    rng = np.random.default_rng(seed)
+    ds_ref, ds = _random_lam_and_outer_points(rng)
+
+    da_ch_mask, ds_ch_latlons = cropping.create_convex_hull_mask(
+        ds=ds, ds_reference=ds_ref.rename(grid_index="grid_index_ref")
+    )
+    mask_reference = _reference_convex_hull_mask(
+        ds.lon.values, ds.lat.values, ds_ref.lon.values, ds_ref.lat.values
+    )
+    np.testing.assert_array_equal(da_ch_mask.values, mask_reference)
+
+    # reference distances: loop over the arcs of the (closed) convex hull ring,
+    # skipping the zero-length arc that closes the ring
+    hull_xyz = np.stack(
+        sg.vector.lonlat_to_vector(ds_ch_latlons.lon, ds_ch_latlons.lat), axis=-1
+    )
+    exterior = ~mask_reference
+    xyz = np.stack(
+        sg.vector.lonlat_to_vector(ds.lon.values[exterior], ds.lat.values[exterior]),
+        axis=-1,
+    )
+    dist_reference = np.stack(
+        [
+            _reference_shortest_distance_to_arc(xyz, a, b)
+            for a, b in zip(hull_xyz[:-1], hull_xyz[1:])
+            if not np.allclose(a, b)
+        ]
+    ).min(axis=0)
+
+    da_dist = cropping.distance_to_convex_hull_boundary(ds=ds, ds_reference=ds_ref)
+    np.testing.assert_array_equal(
+        da_dist.grid_index.values, ds.grid_index.values[exterior]
+    )
+    np.testing.assert_allclose(da_dist.values, dist_reference, rtol=0, atol=1e-9)
+
+
+def test_shortest_distance_to_arc_vectorized_and_degenerate():
+    """
+    `shortest_distance_to_arc` accepts either a single arc or many arcs, and
+    treats arcs with identical endpoints as a single point.
+    """
+    rng = np.random.default_rng(42)
+    points = rng.normal(size=(100, 3))
+    points /= np.linalg.norm(points, axis=1, keepdims=True)
+    starts = rng.normal(size=(7, 3))
+    starts /= np.linalg.norm(starts, axis=1, keepdims=True)
+    ends = rng.normal(size=(7, 3))
+    ends /= np.linalg.norm(ends, axis=1, keepdims=True)
+
+    dist_all = cropping.shortest_distance_to_arc(points, starts, ends)
+    assert dist_all.shape == (100, 7)
+    for i in range(7):
+        dist_single = cropping.shortest_distance_to_arc(points, starts[i], ends[i])
+        assert dist_single.shape == (100,)
+        np.testing.assert_allclose(dist_all[:, i], dist_single)
+        np.testing.assert_allclose(
+            dist_single,
+            _reference_shortest_distance_to_arc(points, starts[i], ends[i]),
+            rtol=0,
+            atol=1e-9,
+        )
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        dist_degenerate = cropping.shortest_distance_to_arc(
+            points, starts[0], starts[0]
+        )
+    np.testing.assert_allclose(
+        dist_degenerate, np.arccos(np.clip(points @ starts[0], -1, 1))
+    )
+
+
+def test_convex_hull_mask_requires_hemisphere():
+    """
+    A reference domain that doesn't fit within a hemisphere raises an error.
+    """
+    lon_ref, lat_ref = np.meshgrid(np.linspace(-170, 170, 20), np.linspace(-60, 60, 10))
+    ds_ref = xr.Dataset(
+        coords=dict(
+            grid_index_ref=np.arange(lon_ref.size),
+            lon=("grid_index_ref", lon_ref.ravel()),
+            lat=("grid_index_ref", lat_ref.ravel()),
+        )
+    )
+    ds = xr.Dataset(
+        coords=dict(
+            grid_index=np.arange(3),
+            lon=("grid_index", [0.0, 10.0, 20.0]),
+            lat=("grid_index", [0.0, 10.0, 20.0]),
+        )
+    )
+    with pytest.raises(ValueError, match="hemisphere"):
+        cropping.create_convex_hull_mask(ds=ds, ds_reference=ds_ref)

@@ -5,6 +5,16 @@ import spherical_geometry as sg
 import xarray as xr
 from spherical_geometry.polygon import SphericalPolygon
 
+# Maximum number of (point, arc) pairs evaluated at once when computing the
+# distance to the convex hull boundary. Each intermediate array of this size
+# takes 8 bytes per element, so this keeps the peak memory use to a few
+# hundred MB, independent of the number of grid points.
+MAX_POINT_ARC_PAIRS_PER_CHUNK = 2**22
+
+# Cross products with a norm below this are treated as zero, i.e. the two arc
+# endpoints are considered identical
+_DEGENERATE_ARC_TOLERANCE = 1.0e-12
+
 
 def _get_latlon_coords(da: xr.DataArray) -> tuple:
     """
@@ -26,6 +36,25 @@ def _get_latlon_coords(da: xr.DataArray) -> tuple:
         return (da.lon, da.lat)
     else:
         raise Exception("Could not find lat/lon coordinates in DataArray.")
+
+
+def _lonlat_to_xyz(lon: np.ndarray, lat: np.ndarray) -> np.ndarray:
+    """
+    Convert lon/lat (in degrees) to (x, y, z) on the unit sphere.
+
+    Parameters
+    ----------
+    lon : np.ndarray
+        Longitudes in degrees.
+    lat : np.ndarray
+        Latitudes in degrees.
+
+    Returns
+    -------
+    np.ndarray, shape (*lon.shape, 3)
+        The (x, y, z) coordinates on the unit sphere.
+    """
+    return np.stack(sg.vector.lonlat_to_vector(lon, lat), axis=-1)
 
 
 def create_convex_hull_mask(ds: xr.Dataset, ds_reference: xr.Dataset) -> xr.DataArray:
@@ -107,73 +136,145 @@ def _latlon_to_unit_sphere_xyz(
     return da_xyz
 
 
+def _cos_distance_to_arcs(
+    point_cartesian: np.ndarray,
+    arc_start_cartesian: np.ndarray,
+    arc_end_cartesian: np.ndarray,
+) -> np.ndarray:
+    """
+    Compute the cosine of the shortest angular distance from each point to
+    each arc. See `shortest_distance_to_arc` for details.
+
+    Parameters
+    ----------
+    point_cartesian : np.ndarray, shape (num_points, 3)
+        Points to measure distance from
+    arc_start_cartesian : np.ndarray, shape (num_arcs, 3)
+        Start points of the arcs
+    arc_end_cartesian : np.ndarray, shape (num_arcs, 3)
+        End points of the arcs
+
+    Returns
+    -------
+    np.ndarray, shape (num_points, num_arcs)
+        The cosine of the distances
+    """
+    # normal vector to the plane of the great circle through each arc
+    normal_vector = np.cross(arc_start_cartesian, arc_end_cartesian)
+    normal_norm = np.linalg.norm(normal_vector, axis=-1)
+    is_degenerate = normal_norm <= _DEGENERATE_ARC_TOLERANCE
+    normal_vector = normal_vector / np.where(is_degenerate, 1.0, normal_norm)[:, None]
+
+    # The projection q of a point p onto the great circle is between the arc
+    # endpoints a and b if (a x q) . n >= 0 and (q x b) . n >= 0. Since q is a
+    # positive multiple of p - (p . n) n, this is the same as
+    # p . (n x a) >= 0 and p . (b x n) >= 0
+    is_between_arc = (
+        (point_cartesian @ np.cross(normal_vector, arc_start_cartesian).T >= 0)
+        & (point_cartesian @ np.cross(arc_end_cartesian, normal_vector).T >= 0)
+        & ~is_degenerate
+    )
+
+    # cosine of the angle between each point and its projection onto the great
+    # circle: cos(asin(|p . n|)) = sqrt(1 - (p . n)^2)
+    sin_to_great_circle = point_cartesian @ normal_vector.T
+    cos_to_great_circle = np.sqrt(np.clip(1.0 - sin_to_great_circle**2, 0.0, 1.0))
+
+    # cosine of the distance to the nearest endpoint (the largest cosine is the
+    # shortest distance)
+    cos_to_endpoint = np.maximum(
+        point_cartesian @ arc_start_cartesian.T, point_cartesian @ arc_end_cartesian.T
+    )
+
+    return np.clip(
+        np.where(is_between_arc, cos_to_great_circle, cos_to_endpoint), -1.0, 1.0
+    )
+
+
 def shortest_distance_to_arc(
     point_cartesian: np.ndarray,
     arc_start_cartesian: np.ndarray,
     arc_end_cartesian: np.ndarray,
 ) -> np.ndarray:
     """
-    Compute shortest haversine distance from a set of points to an arc on the
-    surface of the sphere. All points are assumed to be on the surface of a
-    sphere of the same radius (e.g. the unit sphere) given in Cartesian (x, y,
-    z) coordinates.
+    Compute shortest haversine distance from a set of points to one or more
+    arcs on the surface of the sphere. All points are assumed to be on the
+    surface of a sphere of the same radius (e.g. the unit sphere) given in
+    Cartesian (x, y, z) coordinates.
+
+    Arcs with identical endpoints are treated as a single point, i.e. the
+    distance to the endpoint is returned. Arcs with antipodal endpoints don't
+    define a unique great circle and are not supported (the convex hull of a
+    domain that fits within a hemisphere never has such arcs).
 
     Parameters
     ----------
     point_cartesian : np.ndarray, shape (num_points, 3)
         Points to measure distance from
-    arc_start_cartesian : np.ndarray, shape (3,)
-        Start point of arc
-    arc_end_cartesian : np.ndarray, shape (3,)
-        End point of arc
+    arc_start_cartesian : np.ndarray, shape (3,) or (num_arcs, 3)
+        Start point(s) of the arc(s)
+    arc_end_cartesian : np.ndarray, shape (3,) or (num_arcs, 3)
+        End point(s) of the arc(s)
+
+    Returns
+    -------
+    np.ndarray, shape (num_points,) for a single arc, or (num_points, num_arcs)
+        The distances in radians
+    """
+    point_cartesian = np.asarray(point_cartesian)
+    arc_start_cartesian = np.asarray(arc_start_cartesian)
+    arc_end_cartesian = np.asarray(arc_end_cartesian)
+
+    single_arc = arc_start_cartesian.ndim == 1
+    cos_distances = _cos_distance_to_arcs(
+        point_cartesian,
+        np.atleast_2d(arc_start_cartesian),
+        np.atleast_2d(arc_end_cartesian),
+    )
+    distances = np.arccos(cos_distances)
+
+    if single_arc:
+        return distances[:, 0]
+    return distances
+
+
+def _min_distance_to_arcs(
+    point_cartesian: np.ndarray,
+    arc_start_cartesian: np.ndarray,
+    arc_end_cartesian: np.ndarray,
+) -> np.ndarray:
+    """
+    Compute the minimum distance (in radians) from each point to any of the
+    arcs, in chunks over the points so that the memory use is bounded by
+    `MAX_POINT_ARC_PAIRS_PER_CHUNK`.
+
+    Parameters
+    ----------
+    point_cartesian : np.ndarray, shape (num_points, 3)
+        Points to measure distance from
+    arc_start_cartesian : np.ndarray, shape (num_arcs, 3)
+        Start points of the arcs
+    arc_end_cartesian : np.ndarray, shape (num_arcs, 3)
+        End points of the arcs
 
     Returns
     -------
     np.ndarray, shape (num_points,)
-        The distances in radians
+        The minimum distances in radians
     """
-    # Calculate normal vector to the plane of the great circle
-    normal_vector = np.cross(arc_start_cartesian, arc_end_cartesian)
-    normal_vector = normal_vector / np.linalg.norm(normal_vector)  # Normalize
+    n_points = point_cartesian.shape[0]
+    n_arcs = arc_start_cartesian.shape[0]
+    chunk_size = max(1, MAX_POINT_ARC_PAIRS_PER_CHUNK // max(n_arcs, 1))
 
-    # Project point onto the plane
-    point_projection = (
-        point_cartesian
-        - np.dot(point_cartesian, normal_vector)[:, np.newaxis] * normal_vector
-    )
+    max_cos_distance = np.empty(n_points)
+    for i in range(0, n_points, chunk_size):
+        chunk = slice(i, i + chunk_size)
+        max_cos_distance[chunk] = _cos_distance_to_arcs(
+            point_cartesian[chunk], arc_start_cartesian, arc_end_cartesian
+        ).max(axis=1)
 
-    # Normalize to get the projected point on the sphere's surface
-    projected_point = (
-        point_projection / np.linalg.norm(point_projection, axis=1)[:, np.newaxis]
-    )
-
-    # Calculate the angle between the original point and the projected point
-    angle_point_to_projection = np.arccos(
-        np.clip(np.sum(point_cartesian * projected_point, axis=1), -1, 1)
-    )
-
-    # Check if the projected point is between the start and end points of the arc
-    is_between_arc = (
-        np.dot(np.cross(arc_start_cartesian, projected_point), normal_vector) >= 0
-    ) & (np.dot(np.cross(projected_point, arc_end_cartesian), normal_vector) >= 0)
-
-    # Calculate distances from the point to the start and end points of the arc
-    distance_to_start = np.arccos(
-        np.clip(np.dot(point_cartesian, arc_start_cartesian), -1, 1)
-    )
-    distance_to_end = np.arccos(
-        np.clip(np.dot(point_cartesian, arc_end_cartesian), -1, 1)
-    )
-
-    # Choose the appropriate distance
-    distances = np.where(
-        is_between_arc,
-        angle_point_to_projection,
-        np.minimum(distance_to_start, distance_to_end),
-    )
-
-    # Distance returned in radians
-    return distances
+    # the largest cosine corresponds to the smallest distance
+    return np.arccos(max_cos_distance)
 
 
 def distance_to_convex_hull_boundary(
@@ -232,25 +333,19 @@ def distance_to_convex_hull_boundary(
     ds_exterior = ds.where(~da_ch_mask, drop=True)
     ds_exterior_lon, ds_exterior_lat = _get_latlon_coords(ds_exterior)
 
-    da_xyz = _latlon_to_unit_sphere_xyz(da_lat=ds_exterior_lat, da_lon=ds_exterior_lon)
+    xyz = _lonlat_to_xyz(ds_exterior_lon.values, ds_exterior_lat.values)
 
     chull_lon, chull_lat = _get_latlon_coords(ds_chull_lat_lons)
-    da_xyz_chull = _latlon_to_unit_sphere_xyz(da_lat=chull_lat, da_lon=chull_lon)
+    vertices = _lonlat_to_xyz(chull_lon.values, chull_lat.values)
+    if len(vertices) > 1 and np.allclose(vertices[0], vertices[-1]):
+        vertices = vertices[:-1]
 
-    # Collect arcs making up chull
-    chull_arcs = list(zip(da_xyz_chull[:-1], da_xyz_chull[1:])) + [
-        (da_xyz_chull[-1], da_xyz_chull[0])
-    ]  # Add arc from last to first point
+    # arcs making up the convex hull boundary, including the arc from the last
+    # to the first vertex
+    arc_starts = vertices
+    arc_ends = np.roll(vertices, -1, axis=0)
 
-    # Calculate minimum distance to each arc and take the minimum
-    # distance over all arcs
-    mindist_to_ref = np.stack(
-        [
-            shortest_distance_to_arc(da_xyz, arc_start, arc_end)
-            for arc_start, arc_end in chull_arcs
-        ],
-        axis=0,
-    ).min(axis=0)
+    mindist_to_ref = _min_distance_to_arcs(xyz, arc_starts, arc_ends)
 
     da_mindist_to_ref = xr.DataArray(
         mindist_to_ref, coords=ds_exterior_lat.coords, dims=ds_exterior_lat.dims

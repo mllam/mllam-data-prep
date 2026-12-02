@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [unreleased](https://github.com/mllam/mllam-data-prep/compare/v0.7.0...HEAD)
 
 ### Changed
+- drop support for end-of-life Python 3.9 and 3.10, require Python >=3.11 and test on 3.11-3.14 (with `xarray<2026.4` capped in the zarr v2 test leg, since newer `xarray` requires zarr v3) [\#130](https://github.com/mllam/mllam-data-prep/pull/130) @observingClouds
 - consider full time information for derived calculation of TOA radiation [\#84](https://github.com/mllam/mllam-data-prep/pull/84) @observingClouds
 
 ### Fixes

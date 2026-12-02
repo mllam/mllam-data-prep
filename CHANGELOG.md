@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - add support for reading, setting (via `projections` section in config) and outputting CF-Conventions complient projection information. [\#38](https://github.com/mllam/mllam-data-prep/pull/38)
 - add `doctest-modules` to CI. [\#38](https://github.com/mllam/mllam-data-prep/pull/38)
+- add `pyproj>=3.3.1` dependency [\#38](https://github.com/mllam/mllam-data-prep/pull/38)
 
 ### Changed
 - consider full time information for derived calculation of TOA radiation [\#84](https://github.com/mllam/mllam-data-prep/pull/84) @observingClouds

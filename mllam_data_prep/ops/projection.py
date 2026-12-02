@@ -149,40 +149,10 @@ def validate_projection_consistency(
 
     Examples
     --------
-    >>> crs_wkt = (
-    ...     'GEOGCRS["WGS 84",ENSEMBLE["World Geodetic System 1984 ensemble",'
-    ...     'MEMBER["World Geodetic System 1984 (Transit)"],'
-    ...     'MEMBER["World Geodetic System 1984 (G730)"],'
-    ...     'MEMBER["World Geodetic System 1984 (G873)"],'
-    ...     'MEMBER["World Geodetic System 1984 (G1150)"],'
-    ...     'MEMBER["World Geodetic System 1984 (G1674)"],'
-    ...     'MEMBER["World Geodetic System 1984 (G1762)"],'
-    ...     'MEMBER["World Geodetic System 1984 (G2139)"],'
-    ...     'MEMBER["World Geodetic System 1984 (G2296)"],'
-    ...     'ELLIPSOID["WGS 84",6378137,298.257223563,'
-    ...     'LENGTHUNIT["metre",1]],ENSEMBLEACCURACY[2.0]],'
-    ...     'PRIMEM["Greenwich",0,ANGLEUNIT["degree",0.0174532925199433]],'
-    ...     'CS[ellipsoidal,2],AXIS["geodetic latitude (Lat)",north,'
-    ...     'ORDER[1],ANGLEUNIT["degree",0.0174532925199433]],'
-    ...     'AXIS["geodetic longitude (Lon)",east,ORDER[2],'
-    ...     'ANGLEUNIT["degree",0.0174532925199433]],'
-    ...     'USAGE[SCOPE["Horizontal component of 3D system."],'
-    ...     'AREA["World."],BBOX[-90,-180,90,180]],ID["EPSG",4326]]'
-    ... )
+    >>> crs_wkt = pyproj.CRS.from_epsg(4326).to_wkt()
     >>> proj1 = {"crs_wkt": crs_wkt}
     >>> proj2 = {"crs_wkt": "EPSG:4326"}
-    >>> proj3 = {
-    ...     "crs_wkt": crs_wkt,
-    ...     'semi_major_axis': 6378137.0,
-    ...     'semi_minor_axis': 6356752.314245179,
-    ...     'inverse_flattening': 298.257223563,
-    ...     'reference_ellipsoid_name': 'WGS 84',
-    ...     'longitude_of_prime_meridian': 0.0,
-    ...     'prime_meridian_name': 'Greenwich',
-    ...     'geographic_crs_name': 'WGS 84',
-    ...     'horizontal_datum_name': 'World Geodetic System 1984 ensemble',
-    ...     'grid_mapping_name': 'latitude_longitude'
-    ... }
+    >>> proj3 = pyproj.CRS.from_epsg(4326).to_cf()
     >>> proj4 = {"crs_wkt": "AGD84"}
     >>> validate_projection_consistency([proj1, proj2, proj3])
     Traceback (most recent call last):

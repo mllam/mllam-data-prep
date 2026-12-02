@@ -1,3 +1,4 @@
+import math
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Union
 
@@ -14,20 +15,11 @@ class InvalidConfigException(Exception):
 
 def validate_config(config_inputs):
     """
-    Validate that, in the config:
-    - either `variables` or `derived_variables` are present in the config
-    - if both `variables` and `derived_variables` are present, that they don't
-      add the same variables to the dataset
-
-    Parameters
-    ----------
-    config_inputs: Dict[str, InputDataset]
-
-    Returns
-    -------
+    Validate input dataset configuration, including variable definitions
+    and missing-data handling options.
     """
-
     for input_dataset_name, input_dataset in config_inputs.items():
+        # Preserve the existing variable validation.
         if not input_dataset.variables and not input_dataset.derived_variables:
             raise InvalidConfigException(
                 f"Input dataset '{input_dataset_name}' is missing the keys `variables` and/or"
@@ -36,7 +28,6 @@ def validate_config(config_inputs):
                 " `derived_variables` section."
             )
         elif input_dataset.variables and input_dataset.derived_variables:
-            # Check so that there are no overlapping variables
             if isinstance(input_dataset.variables, list):
                 variable_vars = input_dataset.variables
             elif isinstance(input_dataset.variables, dict):
@@ -45,15 +36,136 @@ def validate_config(config_inputs):
                 raise TypeError(
                     f"Expected an instance of list or dict, but got {type(input_dataset.variables)}."
                 )
+
             derived_variable_vars = input_dataset.derived_variables.keys()
             common_vars = list(set(variable_vars) & set(derived_variable_vars))
-            if len(common_vars) > 0:
+
+            if common_vars:
                 raise InvalidConfigException(
                     "Both `variables` and `derived_variables` include the following variables name(s):"
                     f" '{', '.join(common_vars)}'. This is not allowed. Make sure that there"
                     " are no overlapping variable names between `variables` and `derived_variables`,"
                     f" either by renaming or removing '{', '.join(common_vars)}' from one of them."
                 )
+
+        # Validate missing-data configuration.
+        missing_data = input_dataset.missing_data
+        if missing_data is None:
+            continue
+
+        # Validate the maximum allowed missing-value fraction.
+        if missing_data.max_nan_fraction is not None:
+            fraction = missing_data.max_nan_fraction
+
+            if isinstance(fraction, bool) or not isinstance(fraction, (int, float)):
+                raise InvalidConfigException(
+                    f"Input dataset '{input_dataset_name}': "
+                    "`max_nan_fraction` must be a number between 0.0 and 1.0."
+                )
+
+            try:
+                is_valid_fraction = math.isfinite(fraction) and 0.0 <= fraction <= 1.0
+            except OverflowError:
+                is_valid_fraction = False
+
+            if not is_valid_fraction:
+                raise InvalidConfigException(
+                    f"Input dataset '{input_dataset_name}': "
+                    "`max_nan_fraction` must be between 0.0 and 1.0."
+                )
+
+        # Validate threshold scope.
+        valid_scopes = {"global", "per_variable", "per_sample"}
+
+        if (
+            not isinstance(missing_data.threshold_scope, str)
+            or missing_data.threshold_scope not in valid_scopes
+        ):
+            raise InvalidConfigException(
+                f"Input dataset '{input_dataset_name}': "
+                f"Invalid threshold_scope '{missing_data.threshold_scope}'. "
+                f"Expected one of {sorted(valid_scopes)}."
+            )
+
+        # Validate missing-data strategy.
+        valid_strategies = {"error", "fill_value", "interpolate", "drop"}
+
+        if (
+            not isinstance(missing_data.strategy, str)
+            or missing_data.strategy not in valid_strategies
+        ):
+            raise InvalidConfigException(
+                f"Input dataset '{input_dataset_name}': "
+                f"Invalid strategy '{missing_data.strategy}'. "
+                f"Expected one of {sorted(valid_strategies)}."
+            )
+
+        # Validate mask configuration.
+        if not isinstance(missing_data.create_mask, bool):
+            raise InvalidConfigException(
+                f"Input dataset '{input_dataset_name}': "
+                "`create_mask` must be a boolean."
+            )
+
+        # Validate fill-value strategy.
+        if missing_data.strategy == "fill_value":
+            fill_value = missing_data.fill_value
+
+            if fill_value is None:
+                raise InvalidConfigException(
+                    f"Input dataset '{input_dataset_name}': "
+                    "`fill_value` must be provided when strategy is 'fill_value'."
+                )
+
+            if isinstance(fill_value, bool) or not isinstance(fill_value, (int, float)):
+                raise InvalidConfigException(
+                    f"Input dataset '{input_dataset_name}': "
+                    "`fill_value` must be a finite number."
+                )
+
+            try:
+                is_finite = math.isfinite(fill_value)
+            except OverflowError:
+                is_finite = False
+
+            if not is_finite:
+                raise InvalidConfigException(
+                    f"Input dataset '{input_dataset_name}': "
+                    "`fill_value` must be a finite number."
+                )
+
+        # Validate sample dimension for drop strategy.
+        if missing_data.strategy == "drop" and (
+            not isinstance(missing_data.sample_dim, str)
+            or not missing_data.sample_dim.strip()
+        ):
+            raise InvalidConfigException(
+                f"Input dataset '{input_dataset_name}': "
+                "`sample_dim` must be a non-empty dimension name "
+                "when strategy is 'drop'."
+            )
+
+        # Validate sample dimension for per-sample threshold scope.
+        if missing_data.threshold_scope == "per_sample" and (
+            not isinstance(missing_data.sample_dim, str)
+            or not missing_data.sample_dim.strip()
+        ):
+            raise InvalidConfigException(
+                f"Input dataset '{input_dataset_name}': "
+                "`sample_dim` must be a non-empty dimension name "
+                "for the 'per_sample' threshold scope."
+            )
+
+        # Validate interpolation dimension.
+        if missing_data.strategy == "interpolate" and (
+            not isinstance(missing_data.interpolation_dim, str)
+            or not missing_data.interpolation_dim.strip()
+        ):
+            raise InvalidConfigException(
+                f"Input dataset '{input_dataset_name}': "
+                "`interpolation_dim` must be a non-empty dimension name "
+                "when strategy is 'interpolate'."
+            )
 
 
 @dataclass
@@ -116,7 +228,7 @@ class DerivedVariable:
 
     Attributes:
         kwargs: Variables required for calculating the derived variable.
-        function: Function used to calculate the derived variable.
+        function: Function used for calculating the variable.
         attrs: Attributes (e.g. `units` and `long_name`) to set for the derived variable.
     """
 
@@ -147,14 +259,14 @@ class DimMapping:
         will stack all variables in the input dataset along the "state_feature" dimension in the output
         and the coordinate values will be given as f"{var_name}{altitude}m" where `var_name` is the name
         of the variable and `altitude` is the value of the "altitude" coordinate.
-        If any dimensions are specified in the `dims` attribute, then the these dimensions will
-        also be stacked into this new dimension, and the `name_format` attribute can be used to
-        use the coordinate values from the stacked dimensions in the new coordinate values.
+        If any dimensions are specified in the `dims` attribute, then these dimensions will
+        also be stacked into this new dimension, and the `name_format` attribute can be used
+        to use the coordinate values from the stacked dimensions in the new coordinate values.
 
     - "stack":
         Stacks the provided coordinates and maps the result to the output dimension.
 
-        E.g. `{"grid_index": {"method": "stack", "dims": ["x", "y"]}}` will stack the "x" and "y"
+        E.g. `{"grid_index": {"method": "stack", "dims": ["x", "y"]}` will stack the "x" and "y"
         dimensions in the input dataset into a new "grid_index" dimension in the output.
 
     Attributes:
@@ -167,7 +279,7 @@ class DimMapping:
     method: str
         The method used for mapping. The options are:
         - "rename": Renames a dimension in the dataset to a new name.
-        - "stack_variables_by_var_name": Stacks all variables along a new dimension that is mapped to the output dimensions name given.
+        - "stack_variables_by_var_name": Stacks all variables along a new dimension that is mapped to the output dimension given.
         - "stack": Stacks the provided coordinates and maps the result to the output dimension.
     dims: List[str]
         The dimensions to be mapped when using the "stack" or "stack_variables_by_var_name" methods.
@@ -182,6 +294,17 @@ class DimMapping:
     dim: Optional[str] = None
     name_format: Optional[str] = field(default=None)
     coord_ranges: Optional[Dict[str, Range]] = field(default_factory=dict)
+
+
+@dataclass
+class MissingData:
+    max_nan_fraction: Optional[float] = None
+    threshold_scope: str = "per_variable"
+    strategy: str = "error"
+    fill_value: Optional[float] = None
+    sample_dim: Optional[str] = None
+    interpolation_dim: Optional[str] = None
+    create_mask: bool = False
 
 
 @dataclass
@@ -216,10 +339,10 @@ class InputDataset:
         to this input dimension for the output variable.
     target_output_variable: str
         The name of the output variable (i.e. the name of a variable that that is expected by
-        the architecture to exist in the training dataset). If multiple datasets map to the same variable,
-        then the data from all datasets will be concatenated along the dimension that isn't shared
-        (e.g. two datasets that coincide in space and time will only differ in the feature dimension,
-        so the two will be combined by concatenating along the feature dimension).
+        the architecture to exist in the training dataset). If multiple datasets map to the same
+        variable, then the data from all datasets will be concatenated along the dimension that isn't
+        shared (e.g. two datasets that coincide in space and time will only differ in the feature
+        dimension, so the two will be combined by concatenating along the feature dimension).
         If a single shared coordinate cannot be found then an exception will be raised.
     variables: Union[List[str], Dict[str, Dict[str, ValueSelection]]]
         List of the variables to select from the dataset. E.g. `["temperature", "precipitation"]`
@@ -239,14 +362,15 @@ class InputDataset:
     derived_variables: Optional[Dict[str, DerivedVariable]] = None
     attributes: Optional[Dict[str, Any]] = field(default_factory=dict)
     coord_ranges: Optional[Dict[str, Range]] = None
+    missing_data: Optional[MissingData] = None
 
 
 @dataclass
 class Statistics:
     """
     Define the statistics to compute for the output dataset, this includes defining
-    the the statistics to compute and the dimensions to compute the statistics over.
-    The statistics will be computed for each variable in the output dataset seperately.
+    the statistics to compute and the dimensions to compute the statistics over.
+    The statistics will be computed for each variable in the output dataset separately.
 
     Attributes
     ----------
@@ -288,9 +412,7 @@ class Splitting:
         The dimension to split the dataset along, e.g. "time", this must be provided if splits are defined.
 
     splits: Dict[str, Split]
-        Defines the splits of the dataset, the keys are the names of the splits and the values
-        are the `Split` objects defining the start and end of the split. Optionally, the
-        `compute_statistics` attribute can be used to define the statistics to compute for the split.
+        Defines the `start` and `end` coordinate value (e.g. time) for each split.
     """
 
     dim: str
@@ -319,9 +441,9 @@ class ConvexHullCropping:
         The width (in degrees) of the margin applied to the convex hull
         boundary of the interior dataset used to define the cropping domain.
     interior_dataset_config_path: str
-        The path to the configuration file for the dataset defining the interior domain
+        The path to the configuration file for the dataset defining the interior domain.
     include_interior_points: bool
-        Whether to include the points inside the convex hull of the interior dataset
+        Whether to include the points inside the convex hull of the interior dataset.
     """
 
     margin_width_degrees: float
@@ -344,7 +466,7 @@ class Output:
         architecture. The keys are the variable names to create and the values are lists of
         the dimensions. E.g. `{"static": ["grid_index", "feature"], "state": ["time",
         "grid_index", "state_feature"]}` would define that the architecture expects a variable
-        named "static" with dimensions "grid_index" and "feature" and a variable named "state" with
+        named "static" with dimensions "grid_index" and "feature", and a variable named "state" with
         dimensions "time", "grid_index", and "state_feature".
 
     coord_ranges: Dict[str, Range]
@@ -369,9 +491,8 @@ class Output:
 
     domain_cropping: ConvexHullCropping
         Defines the method applied for cropping the spatial domain before writing
-        the transformed output dataset. This is typically used when you want to
-        create a dataset to provide data in a boundary around a limited-area
-        domain.
+        the transformed output dataset. This can be used to create a dataset with data
+        in a boundary around a limited-area domain.
     """
 
     variables: Dict[str, List[str]]
@@ -383,33 +504,7 @@ class Output:
 
 @dataclass
 class Config(dataclass_wizard.JSONWizard, dataclass_wizard.YAMLWizard):
-    """Configuration for the model.
-
-    Attributes:
-        schema_version: Version of the config file schema.
-        dataset_version: Version of the dataset itself.
-        architecture: Information about the model architecture this dataset is intended for.
-        inputs: Input datasets for the model.
-
-    Attributes
-    ----------
-    output: Output
-        Information about the structure of the output from mllam-data-prep, you should set this
-        to matchthe model architecture this dataset is intended for. This
-        covers defining what input variables the architecture expects (and the dimensions of each),
-        the expected value range for each coordinate, and the chunking information for each dimension.
-    inputs: Dict[str, InputDataset]
-        Input datasets for the model. The keys are the names of the datasets and the values are
-        the input dataset configurations.
-    extra: Dict[str, Any]
-        Extra information to include in the config file. This will be ignored by the
-        `mllam_data_prep` library, but can be used to include additional information
-        that is useful for the user.
-    schema_version: str
-        Version string for the config file schema.
-    dataset_version: str
-        Version string for the dataset itself.
-    """
+    """Configuration for the model."""
 
     output: Output
     inputs: Dict[str, InputDataset]
@@ -439,22 +534,21 @@ def find_config_differences(
     Parameters
     ----------
     config : Config
-        The configuration object to compare against
+        The configuration object to compare against.
     ds_existing : xr.Dataset
-        The existing dataset to compare against
+        The existing dataset to compare against.
 
     Returns
     -------
     Union[None, dict]
-        If the configurations are the same, returns None. If they are different, returns
-        a dictionary of the differences.
+        If the configurations are the same, returns None. If they are different,
+        returns a dictionary of the differences.
 
     Raises
     ------
     UnsupportedMllamDataPrepVersion
         If the existing dataset was created with an older version of mllam-data-prep
-        that does not have the `creation_config` attribute
-
+        that does not have the `creation_config` attribute.
     """
     required_mdp_version = Version("v0.6.0")
 
@@ -466,20 +560,21 @@ def find_config_differences(
             f"(added in v{required_mdp_version}). Please delete the existing dataset "
             "or set overwrite='always' to overwrite it."
         )
-    else:
-        existing_config_yaml = ds_existing.attrs.get("creation_config", None)
-        if existing_config_yaml is None:
-            raise ValueError(
-                "The provided dataset does not have a creation_config attribute"
-            )
-        existing_config = Config.from_yaml(existing_config_yaml)
-        if existing_config != config:
-            differences = DeepDiff(
-                existing_config.to_dict(), config.to_dict(), ignore_order=True
-            ).to_dict()
-            return differences
 
-        return None
+    existing_config_yaml = ds_existing.attrs.get("creation_config", None)
+    if existing_config_yaml is None:
+        raise ValueError(
+            "The provided dataset does not have a creation_config attribute"
+        )
+
+    existing_config = Config.from_yaml(existing_config_yaml)
+    if existing_config != config:
+        differences = DeepDiff(
+            existing_config.to_dict(), config.to_dict(), ignore_order=True
+        ).to_dict()
+        return differences
+
+    return None
 
 
 if __name__ == "__main__":
@@ -493,6 +588,7 @@ if __name__ == "__main__":
 
     assert args.f.endswith(".yaml"), "Config file must have a .yaml extension."
     config = Config.from_yaml_file(args.f)
+
     import rich
 
     rich.print(config)

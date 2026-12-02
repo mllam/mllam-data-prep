@@ -16,9 +16,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04]
-        python-version: ["3.9", "3.10"]
-        zarr-version: [">=2,<3", ">2,<=3"]
+        os: [ubuntu-latest]
+        python-version: ["3.11", "3.12", "3.13", "3.14"]
+        zarr-version: [">=2,<3", ">=3"]
+        include:
+          # xarray>=2026.4.0 requires zarr>=3, so cap xarray to keep testing
+          # zarr v2 support
+          - zarr-version: ">=2,<3"
+            xarray-version: "<2026.4"
+          - zarr-version: ">=3"
+            xarray-version: ""
     steps:
       - uses: actions/checkout@v4
 
@@ -29,7 +36,7 @@ jobs:
 
       - name: Install package with pip
         run: |
-          python -m pip install ".[latlon-domain-crop]" "zarr${{ matrix.zarr-version }}"
+          python -m pip install ".[latlon-domain-crop]" "zarr${{ matrix.zarr-version }}" "xarray${{ matrix.xarray-version }}"
           python -m pip install pytest
 
       - name: Run tests (non-distributed)

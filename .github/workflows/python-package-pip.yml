@@ -32,6 +32,10 @@ jobs:
           python -m pip install ".[latlon-domain-crop]" "zarr${{ matrix.zarr-version }}"
           python -m pip install pytest
 
+      - name: Run doctests
+        run: |
+          python -m pytest --doctest-modules mllam_data_prep/
+
       - name: Run tests (non-distributed)
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}

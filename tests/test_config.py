@@ -2,6 +2,12 @@ import pytest
 from dataclass_wizard.errors import MissingFields, UnknownJSONKey
 
 import mllam_data_prep as mdp
+from mllam_data_prep.config import (
+    InputDataset,
+    InvalidConfigException,
+    MissingData,
+    validate_config,
+)
 
 INVALID_EXTRA_FIELDS_CONFIG_YAML = """
 schema_version: v0.1.0
@@ -129,3 +135,232 @@ def test_config_roundtrip():
     assert original_config == roundtrip_config_dict
     assert original_config == roundtrip_config_yaml
     assert original_config == roundtrip_config_json
+
+
+def make_input_dataset(missing_data=None):
+    return InputDataset(
+        path="dummy.zarr",
+        dims=["time", "x", "y"],
+        dim_mapping={},
+        target_output_variable="state",
+        variables=["temperature"],
+        missing_data=missing_data,
+    )
+
+
+@pytest.mark.parametrize(
+    "fraction",
+    [-0.1, 1.1, float("nan"), float("inf"), -float("inf"), True, "0.5"],
+)
+def test_invalid_max_nan_fraction(fraction):
+    dataset = make_input_dataset(MissingData(max_nan_fraction=fraction))
+
+    with pytest.raises(InvalidConfigException):
+        validate_config({"input": dataset})
+
+
+@pytest.mark.parametrize(
+    "scope",
+    ["invalid", "variable", "sample", "dataset", ""],
+)
+def test_invalid_missing_data_threshold_scope(scope):
+    dataset = make_input_dataset(MissingData(threshold_scope=scope))
+
+    with pytest.raises(InvalidConfigException):
+        validate_config({"input": dataset})
+
+
+@pytest.mark.parametrize("scope", [[], {}, None])
+def test_invalid_missing_data_threshold_scope_type(scope):
+    dataset = make_input_dataset(MissingData(threshold_scope=scope))
+
+    with pytest.raises(InvalidConfigException):
+        validate_config({"input": dataset})
+
+
+@pytest.mark.parametrize(
+    "scope",
+    ["global", "per_variable", "per_sample"],
+)
+def test_valid_missing_data_threshold_scope(scope):
+    dataset = make_input_dataset(
+        MissingData(
+            threshold_scope=scope,
+            sample_dim="time" if scope == "per_sample" else None,
+        )
+    )
+
+    validate_config({"input": dataset})
+
+
+@pytest.mark.parametrize(
+    "strategy",
+    ["invalid", "mean", "dropna", ""],
+)
+def test_invalid_missing_data_strategy(strategy):
+    dataset = make_input_dataset(MissingData(strategy=strategy))
+
+    with pytest.raises(InvalidConfigException):
+        validate_config({"input": dataset})
+
+
+@pytest.mark.parametrize("strategy", [[], {}, None])
+def test_invalid_missing_data_strategy_type(strategy):
+    dataset = make_input_dataset(MissingData(strategy=strategy))
+
+    with pytest.raises(InvalidConfigException):
+        validate_config({"input": dataset})
+
+
+def test_fill_value_strategy_requires_fill_value():
+    dataset = make_input_dataset(MissingData(strategy="fill_value"))
+
+    with pytest.raises(InvalidConfigException):
+        validate_config({"input": dataset})
+
+
+def test_drop_strategy_requires_sample_dim():
+    dataset = make_input_dataset(MissingData(strategy="drop"))
+
+    with pytest.raises(InvalidConfigException):
+        validate_config({"input": dataset})
+
+
+def test_per_sample_scope_requires_sample_dim():
+    dataset = make_input_dataset(MissingData(threshold_scope="per_sample"))
+
+    with pytest.raises(InvalidConfigException):
+        validate_config({"input": dataset})
+
+
+def test_interpolate_strategy_requires_interpolation_dim():
+    dataset = make_input_dataset(MissingData(strategy="interpolate"))
+
+    with pytest.raises(InvalidConfigException):
+        validate_config({"input": dataset})
+
+
+def test_valid_fill_value_configuration():
+    dataset = make_input_dataset(
+        MissingData(
+            strategy="fill_value",
+            fill_value=0.0,
+        )
+    )
+
+    validate_config({"input": dataset})
+
+
+def test_valid_drop_configuration():
+    dataset = make_input_dataset(
+        MissingData(
+            strategy="drop",
+            sample_dim="time",
+        )
+    )
+
+    validate_config({"input": dataset})
+
+
+def test_valid_interpolation_configuration():
+    dataset = make_input_dataset(
+        MissingData(
+            strategy="interpolate",
+            interpolation_dim="time",
+        )
+    )
+
+    validate_config({"input": dataset})
+
+
+@pytest.mark.parametrize(
+    "create_mask",
+    [0, 1, "true", "false", None],
+)
+def test_invalid_create_mask(create_mask):
+    dataset = make_input_dataset(MissingData(create_mask=create_mask))
+
+    with pytest.raises(InvalidConfigException):
+        validate_config({"input": dataset})
+
+
+def test_valid_create_mask_configuration():
+    dataset = make_input_dataset(
+        MissingData(
+            strategy="fill_value",
+            fill_value=-999.0,
+            create_mask=True,
+        )
+    )
+
+    validate_config({"input": dataset})
+
+
+@pytest.mark.parametrize(
+    "fill_value",
+    [True, float("nan"), float("inf"), -float("inf"), "0"],
+)
+def test_invalid_fill_value(fill_value):
+    dataset = make_input_dataset(
+        MissingData(
+            strategy="fill_value",
+            fill_value=fill_value,
+        )
+    )
+
+    with pytest.raises(InvalidConfigException):
+        validate_config({"input": dataset})
+
+
+def test_invalid_extremely_large_integer_fill_value():
+    dataset = make_input_dataset(
+        MissingData(
+            strategy="fill_value",
+            fill_value=10**1000,
+        )
+    )
+
+    with pytest.raises(
+        InvalidConfigException,
+        match="finite number",
+    ):
+        validate_config({"input": dataset})
+
+
+@pytest.mark.parametrize("fraction", [0.0, 1.0])
+def test_valid_max_nan_fraction_boundaries(fraction):
+    dataset = make_input_dataset(MissingData(max_nan_fraction=fraction))
+
+    validate_config({"input": dataset})
+
+
+@pytest.mark.parametrize(
+    "sample_dim",
+    ["", " "],
+)
+def test_invalid_sample_dim(sample_dim):
+    dataset = make_input_dataset(
+        MissingData(
+            strategy="drop",
+            sample_dim=sample_dim,
+        )
+    )
+
+    with pytest.raises(InvalidConfigException):
+        validate_config({"input": dataset})
+
+
+@pytest.mark.parametrize(
+    "interpolation_dim",
+    ["", " "],
+)
+def test_invalid_interpolation_dim(interpolation_dim):
+    dataset = make_input_dataset(
+        MissingData(
+            strategy="interpolate",
+            interpolation_dim=interpolation_dim,
+        )
+    )
+
+    with pytest.raises(InvalidConfigException):
+        validate_config({"input": dataset})

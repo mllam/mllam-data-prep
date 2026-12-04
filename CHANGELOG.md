@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - drop support for end-of-life Python 3.9 and 3.10 and require Python >=3.11, test on 3.11-3.14 [\#130](https://github.com/mllam/mllam-data-prep/pull/130) @observingClouds
-- drop support for `zarr-python<3`, require `zarr>=3.0.0` (and `xarray>=2025.1.1`, the first release that works with it). Output datasets are now written in zarr format 3 by default, zarr format 2 can still be written with the new `--zarr-format 2` CLI flag (`zarr_format` argument to `create_dataset_zarr`) [\#130](https://github.com/mllam/mllam-data-prep/pull/130) @observingClouds
+- drop support for `zarr-python<3`, require `zarr>=3.0.0` (and `xarray>=2025.1.1`, the first release that works with it). Output datasets are now written in zarr format 3 by default, zarr format 2 can still be written with the new `--zarr-format 2` CLI flag (`zarr_format` argument to `create_dataset_zarr`). With `--overwrite on_config_change` an existing dataset is also recreated when its zarr format differs from the requested one [\#130](https://github.com/mllam/mllam-data-prep/pull/130) @observingClouds
 - consider full time information for derived calculation of TOA radiation [\#84](https://github.com/mllam/mllam-data-prep/pull/84) @observingClouds
 
 ### Fixes

@@ -7,6 +7,7 @@ from typing import Optional, Union
 import numpy as np
 import xarray as xr
 import yaml
+import zarr
 from loguru import logger
 from numcodecs import Blosc
 from zarr.codecs import BloscCodec
@@ -364,6 +365,18 @@ def create_dataset(
     return ds
 
 
+def _get_existing_zarr_format(fp_zarr: Path) -> Optional[int]:
+    """
+    Return the zarr format (2 or 3) of an existing zarr store, or `None` if it
+    cannot be determined.
+    """
+    try:
+        return zarr.open_group(str(fp_zarr), mode="r").metadata.zarr_format
+    except Exception as ex:
+        logger.warning(f"Could not determine zarr format of {fp_zarr}: {ex}")
+        return None
+
+
 def create_dataset_zarr(
     fp_config: Path,
     fp_zarr: Optional[Union[str, Path]] = None,
@@ -387,7 +400,8 @@ def create_dataset_zarr(
         How to handle an existing dataset at the provided path. Options are:
         - "always": Always delete the existing dataset (default)
         - "never": Never delete the existing dataset
-        - "on_config_change": Only delete the existing dataset if the configuration has changed
+        - "on_config_change": Only delete the existing dataset if the configuration
+          or the requested zarr format differs from that of the existing dataset
     zarr_format : int, optional
         The zarr format specification version to write the dataset with, either 2 or 3
         (default). Use 2 if the dataset needs to be read with zarr-python < 3 or
@@ -441,14 +455,23 @@ def create_dataset_zarr(
                     "set overwrite='always' to overwrite it."
                 ) from ex
 
-            if config_differences:
-                logger.info(
-                    "The existing dataset was created with a different configuration than the current one."
-                )
-                diff_yaml = yaml.dump(config_differences, default_flow_style=False)
-                logger.info(
-                    f"Differences between existing and new configuration:\n{diff_yaml}"
-                )
+            existing_zarr_format = _get_existing_zarr_format(fp_zarr)
+            zarr_format_changed = existing_zarr_format != zarr_format
+
+            if config_differences or zarr_format_changed:
+                if config_differences:
+                    logger.info(
+                        "The existing dataset was created with a different configuration than the current one."
+                    )
+                    diff_yaml = yaml.dump(config_differences, default_flow_style=False)
+                    logger.info(
+                        f"Differences between existing and new configuration:\n{diff_yaml}"
+                    )
+                if zarr_format_changed:
+                    logger.info(
+                        f"The existing dataset is stored in zarr format {existing_zarr_format}, "
+                        f"but zarr format {zarr_format} was requested."
+                    )
                 logger.info(f"Removing existing dataset at {fp_zarr}")
                 shutil.rmtree(fp_zarr)
             else:

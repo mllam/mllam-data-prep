@@ -1,4 +1,3 @@
-
 import numpy as np
 import pytest
 import xarray as xr
@@ -82,7 +81,6 @@ def test_open_with_method_must_be_string():
         )
 
 
-
 def test_open_with_kwargs_must_be_dictionary():
     with pytest.raises(TypeError, match="kwargs"):
         load_input_dataset(
@@ -108,6 +106,7 @@ def test_xarray_prefixed_method(tmp_path):
     finally:
         ds.close()
 
+
 def test_open_with_rejects_unknown_keys():
     with pytest.raises(ValueError, match="Unsupported keys"):
         load_input_dataset(
@@ -117,6 +116,7 @@ def test_open_with_rejects_unknown_keys():
                 "unexpected": True,
             },
         )
+
 
 def test_legacy_loading_falls_back_to_open_dataset(monkeypatch):
     expected_ds = xr.Dataset()
@@ -140,6 +140,7 @@ def test_legacy_loading_falls_back_to_open_dataset(monkeypatch):
         ("zarr", "legacy.nc"),
         ("netcdf", "legacy.nc"),
     ]
+
 
 def test_open_zarr(monkeypatch):
     expected_ds = xr.Dataset()

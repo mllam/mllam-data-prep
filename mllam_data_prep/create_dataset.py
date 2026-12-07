@@ -188,7 +188,10 @@ def create_dataset(
 
         logger.info(f"Loading dataset {dataset_name} from {path}")
         try:
-            ds_input = load_input_dataset(fp=path)
+            ds_input = load_input_dataset(
+                fp=path,
+                open_with=input_config.open_with,
+            )
         except Exception as ex:
             raise Exception(f"Error loading dataset {dataset_name} from {path}") from ex
 

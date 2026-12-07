@@ -68,6 +68,10 @@ output:
 inputs:
   danra_height_levels:
     path: ~/Desktop/mldev/height_levels.zarr
+    open_with:
+      method: open_mfdataset
+      kwargs:
+        combine: by_coords
     dims: [time, x, y, altitude]
     variables:
       u:
@@ -117,6 +121,17 @@ def test_get_config_nested():
         assert input_config.path is not None
         assert input_config.variables is not None
         assert input_config.target_output_variable is not None
+
+        if dataset_name == "danra_height_levels":
+            assert input_config.open_with == {
+                "method": "open_mfdataset",
+                "kwargs": {"combine": "by_coords"},
+            }
+
+        elif dataset_name == "danra_surface":
+            # Existing configurations without open_with remain valid.
+            assert input_config.open_with is None
+
         with pytest.raises(AttributeError):
             input_config.foobarfield
 

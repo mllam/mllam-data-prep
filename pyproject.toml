@@ -55,6 +55,7 @@ profile = "black"
 distribution = true
 [tool.pdm.dev-dependencies]
 dev = [
+    "scipy>=1.10",
     "pytest>=8.0.2",
     "ipdb>=0.13.13",
     "pre-commit>=3.7.1",

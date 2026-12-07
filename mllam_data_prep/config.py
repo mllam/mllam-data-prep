@@ -235,6 +235,7 @@ class InputDataset:
     dims: List[str]
     dim_mapping: Dict[str, DimMapping]
     target_output_variable: str
+    open_with: Optional[Dict[str, Any]] = None
     variables: Optional[Union[List[str], Dict[str, Dict[str, ValueSelection]]]] = None
     derived_variables: Optional[Dict[str, DerivedVariable]] = None
     attributes: Optional[Dict[str, Any]] = field(default_factory=dict)

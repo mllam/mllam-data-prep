@@ -15,7 +15,6 @@ authors = [
 ]
 dependencies = [
     "xarray>=2024.2.0",
-    "scipy>=1.10",
     "zarr>=2.17.0",
     "pyyaml>=6.0.1",
     "loguru>=0.7.2",
@@ -39,6 +38,10 @@ readme = "README.md"
 license = {text = "MIT"}
 
 [project.optional-dependencies]
+test = [
+    "pytest>=8.0.2",
+    "scipy>=1.10",
+]
 dask-distributed = [
     "dask[distributed]>=2024.7.1",
     "bokeh!=3.0.*,>=2.4.2",

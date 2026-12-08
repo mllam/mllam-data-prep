@@ -185,57 +185,95 @@ class DimMapping:
 
 
 @dataclass
-class InputDataset:
+class OpenWith:
     """
-    Definition of a single input dataset which will be mapped to one the
-    variables that have been defined as output variables in the produced dataset
-    (i.e. the input variables for model architecture being targeted by the dataset).
-    The definition for a input dataset includes setting
-        1) the path to the dataset,
-        2) the expected dimensions of the dataset,
-        3) the variables to select from the dataset (and optionally subsection
-           along the coordinates for each variable) or the variables to derive
-           from the dataset, and finally
-        4) the method by which the dimensions and variables of the dataset are
-           mapped to one of the output variables (this includes stacking of all
-           the selected variables into a new single variable along a new coordinate,
-           and may include renaming and stacking dimensions existing dimensions).
+    Configuration for opening an input dataset with Xarray.
 
     Attributes
     ----------
-    path: str
-        Path to the dataset, e.g. the path to a zarr dataset or netCDF file.
-        This can be anything that can be passed to `xarray.open_dataset`
-    dims: List[str]
-        List of the expected dimensions of the dataset. E.g. `["time", "x", "y"]`.
-        These will be checked to ensure consistency of the dataset being read.
-    dim_mapping: Dict[str, DimMapping]
-        Mapping of the variables and dimensions in the input dataset to the dimensions of the
-        output variable (`target_output_variable`). The key is the name of the output dimension to map to
-        and the ´DimMapping´ describes how to map the dimensions and variables of the input dataset
-        to this input dimension for the output variable.
-    target_output_variable: str
-        The name of the output variable (i.e. the name of a variable that that is expected by
-        the architecture to exist in the training dataset). If multiple datasets map to the same variable,
-        then the data from all datasets will be concatenated along the dimension that isn't shared
-        (e.g. two datasets that coincide in space and time will only differ in the feature dimension,
-        so the two will be combined by concatenating along the feature dimension).
-        If a single shared coordinate cannot be found then an exception will be raised.
-    variables: Union[List[str], Dict[str, Dict[str, ValueSelection]]]
-        List of the variables to select from the dataset. E.g. `["temperature", "precipitation"]`
-        or a dictionary where the keys are the variable names and the values are dictionaries
-        defining the selection for each variable. E.g. `{"temperature": levels: {"values": [1000, 950, 900]}}`
-        would select the "temperature" variable and only the levels 1000, 950, and 900.
-    derived_variables: Dict[str, DerivedVariable]
-        Dictionary of variables to derive from the dataset, where the keys are the names variables will be given and
-        the values are `DerivedVariable` definitions that specify how to derive a variable.
+    method : str
+        Xarray loading method. Supported methods are
+        "open_dataset", "open_mfdataset", and "open_zarr".
+        Methods may also use the "xr." prefix.
+    kwargs : Dict[str, Any]
+        Keyword arguments passed to the selected Xarray method.
+    """
+
+    method: str = "open_dataset"
+    kwargs: Dict[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self):
+        if not isinstance(self.method, str):
+            raise TypeError("'method' in open_with must be a string.")
+
+        if not isinstance(self.kwargs, dict):
+            raise TypeError("'kwargs' in open_with must be a dictionary.")
+
+        supported_methods = {
+            "open_dataset",
+            "open_mfdataset",
+            "open_zarr",
+        }
+
+        if self.method.startswith("xr."):
+            self.method = self.method[3:]
+
+        if self.method not in supported_methods:
+            raise ValueError(
+                f"Unsupported loading method '{self.method}'. "
+                f"Supported methods are: {sorted(supported_methods)}"
+            )
+
+
+@dataclass
+class InputDataset:
+    """
+    Definition of a single input dataset which will be mapped to one of the
+    variables defined as output variables in the produced dataset.
+
+    The input dataset definition specifies its source path, expected
+    dimensions, variables to select or derive, and how those variables
+    map to the output variable.
+
+    Attributes
+    ----------
+    path : str
+        Path to the dataset, e.g. a Zarr dataset or NetCDF file.
+    dims : List[str]
+        Expected dimensions of the dataset. These are checked to ensure
+        consistency of the dataset being read.
+    dim_mapping : Dict[str, DimMapping]
+        Mapping of the variables and dimensions in the input dataset to
+        the dimensions of the output variable.
+    target_output_variable : str
+        Name of the output variable that this input dataset contributes to.
+        Multiple datasets may map to the same output variable and be
+        concatenated along the appropriate dimension.
+    open_with : Optional[OpenWith]
+        Optional configuration specifying how the input dataset is opened
+        with Xarray. Supported methods are "open_dataset", "open_mfdataset",
+        and "open_zarr". The kwargs dictionary passes arguments to the
+        selected Xarray method. If omitted, the loader tries open_zarr first
+        and falls back to open_dataset if it raises a ValueError.
+        This option requires config schema version v0.8.0 or later.
+    variables : Optional[Union[List[str], Dict[str, Dict[str, ValueSelection]]]]
+        Variables to select from the input dataset. This may be a list of
+        variable names or a dictionary specifying selections for each
+        variable.
+    derived_variables : Optional[Dict[str, DerivedVariable]]
+        Variables to derive from the input dataset, with each entry
+        specifying how the variable should be calculated.
+    attributes : Optional[Dict[str, Any]]
+        Attributes to add to the input dataset.
+    coord_ranges : Optional[Dict[str, Range]]
+        Coordinate ranges used to select a subsection of the input dataset.
     """
 
     path: str
     dims: List[str]
     dim_mapping: Dict[str, DimMapping]
     target_output_variable: str
-    open_with: Optional[Dict[str, Any]] = None
+    open_with: Optional[OpenWith] = None
     variables: Optional[Union[List[str], Dict[str, Dict[str, ValueSelection]]]] = None
     derived_variables: Optional[Dict[str, DerivedVariable]] = None
     attributes: Optional[Dict[str, Any]] = field(default_factory=dict)

@@ -36,7 +36,7 @@ def test_get_config_issues():
 
 
 VALID_EXAMPLE_CONFIG_YAML = """
-schema_version: v0.1.0
+schema_version: v0.8.0
 dataset_version: v0.1.0
 
 output:
@@ -123,10 +123,8 @@ def test_get_config_nested():
         assert input_config.target_output_variable is not None
 
         if dataset_name == "danra_height_levels":
-            assert input_config.open_with == {
-                "method": "open_mfdataset",
-                "kwargs": {"combine": "by_coords"},
-            }
+            assert input_config.open_with.method == "open_mfdataset"
+            assert input_config.open_with.kwargs == {"combine": "by_coords"}
 
         elif dataset_name == "danra_surface":
             # Existing configurations without open_with remain valid.

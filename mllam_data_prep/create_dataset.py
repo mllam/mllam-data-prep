@@ -35,10 +35,15 @@ else:
     from numcodecs import Blosc
 
 # The config versions defined in SUPPORTED_CONFIG_VERSIONS are the ones currently supported.
-# The `extra` field in the config that was added between v0.2.0 and v0.5.0 is optional, and
-# the `derived_variables` field in the config added in v0.6.0 is also optional, so we can
-# support v0.2.0, v0.5.0, and v0.6.0
-SUPPORTED_CONFIG_VERSIONS = ["v0.2.0", "v0.5.0", "v0.6.0"]
+# The `extra` field added in v0.5.0 and the `derived_variables` field added in v0.6.0 are optional.
+# The `open_with` field added in v0.8.0 is also optional, so older configurations remain supported.
+# Configurations without `open_with` continue to use the existing Zarr-to-NetCDF fallback.
+SUPPORTED_CONFIG_VERSIONS = [
+    "v0.2.0",
+    "v0.5.0",
+    "v0.6.0",
+    "v0.8.0",
+]
 
 
 def _check_dataset_attributes(ds, expected_attributes, dataset_name):
@@ -188,7 +193,10 @@ def create_dataset(
 
         logger.info(f"Loading dataset {dataset_name} from {path}")
         try:
-            ds_input = load_input_dataset(fp=path)
+            ds_input = load_input_dataset(
+                fp=path,
+                open_with=input_config.open_with,
+            )
         except Exception as ex:
             raise Exception(f"Error loading dataset {dataset_name} from {path}") from ex
 

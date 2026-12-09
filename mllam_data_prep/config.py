@@ -185,6 +185,47 @@ class DimMapping:
 
 
 @dataclass
+class OpenWith:
+    """
+    Configuration for opening an input dataset with Xarray.
+
+    Attributes
+    ----------
+    method : str
+        Xarray loading method. Supported methods are
+        "open_dataset", "open_mfdataset", and "open_zarr".
+        Methods may also use the "xr." prefix.
+    kwargs : Dict[str, Any]
+        Keyword arguments passed to the selected Xarray method.
+    """
+
+    method: str = "open_dataset"
+    kwargs: Dict[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self):
+        if not isinstance(self.method, str):
+            raise TypeError("'method' in open_with must be a string.")
+
+        if not isinstance(self.kwargs, dict):
+            raise TypeError("'kwargs' in open_with must be a dictionary.")
+
+        supported_methods = {
+            "open_dataset",
+            "open_mfdataset",
+            "open_zarr",
+        }
+
+        if self.method.startswith("xr."):
+            self.method = self.method[3:]
+
+        if self.method not in supported_methods:
+            raise ValueError(
+                f"Unsupported loading method '{self.method}'. "
+                f"Supported methods are: {sorted(supported_methods)}"
+            )
+
+
+@dataclass
 class InputDataset:
     """
     Definition of a single input dataset which will be mapped to one the
@@ -220,7 +261,8 @@ class InputDataset:
         then the data from all datasets will be concatenated along the dimension that isn't shared
         (e.g. two datasets that coincide in space and time will only differ in the feature dimension,
         so the two will be combined by concatenating along the feature dimension).
-        If a single shared coordinate cannot be found then an exception will be raised.
+    open_with: Optional[OpenWith]
+        Optional configuration specifying the Xarray loading method and keyword arguments.
     variables: Union[List[str], Dict[str, Dict[str, ValueSelection]]]
         List of the variables to select from the dataset. E.g. `["temperature", "precipitation"]`
         or a dictionary where the keys are the variable names and the values are dictionaries
@@ -235,6 +277,7 @@ class InputDataset:
     dims: List[str]
     dim_mapping: Dict[str, DimMapping]
     target_output_variable: str
+    open_with: Optional[OpenWith] = None
     variables: Optional[Union[List[str], Dict[str, Dict[str, ValueSelection]]]] = None
     derived_variables: Optional[Dict[str, DerivedVariable]] = None
     attributes: Optional[Dict[str, Any]] = field(default_factory=dict)

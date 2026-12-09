@@ -5,20 +5,20 @@ from mllam_data_prep.config import OpenWith
 
 def load_input_dataset(fp, open_with=None):
     """
-    Load an input dataset using the configured Xarray loading method.
+    Load the dataset
 
     Parameters
     ----------
     fp : str
-        Path or glob pattern to the source dataset.
+        Filepath to the source dataset, for example the path to a zarr dataset
+        or a netCDF file (anything that is supported by `xarray.open_dataset` will work)
     open_with : Optional[OpenWith]
-        Optional typed configuration specifying the Xarray loading method
-        and keyword arguments.
+        Optional configuration specifying the Xarray loading method and keyword arguments.
 
     Returns
     -------
-    ds : xr.Dataset
-        Source dataset.
+    ds: xr.Dataset
+        Source dataset
     """
 
     if open_with is not None:
@@ -36,8 +36,11 @@ def load_input_dataset(fp, open_with=None):
 
         return available_methods[method](fp, **kwargs)
 
-    # Preserve the original behavior for existing configurations.
-    try:
-        return xr.open_zarr(fp)
-    except ValueError:
-        return xr.open_dataset(fp)
+    else:
+        # Preserve the original behavior for existing configurations.
+        try:
+            ds = xr.open_zarr(fp)
+        except ValueError:
+            ds = xr.open_dataset(fp)
+
+        return ds

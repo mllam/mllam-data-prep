@@ -549,7 +549,6 @@ class UnsupportedMllamDataPrepVersion(Exception):
     pass
 
 
-
 def find_config_differences(
     config: Config, ds_existing: xr.Dataset
 ) -> Union[None, dict]:
@@ -602,6 +601,7 @@ def find_config_differences(
         return differences
 
     return None
+
 
 if __name__ == "__main__":
     import argparse

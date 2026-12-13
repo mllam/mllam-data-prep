@@ -194,7 +194,6 @@ class OpenWith:
     method : str
         Xarray loading method. Supported methods are
         "open_dataset", "open_mfdataset", and "open_zarr".
-        Methods may also use the "xr." prefix.
     kwargs : Dict[str, Any]
         Keyword arguments passed to the selected Xarray method.
     """
@@ -214,9 +213,6 @@ class OpenWith:
             "open_mfdataset",
             "open_zarr",
         }
-
-        if self.method.startswith("xr."):
-            self.method = self.method[3:]
 
         if self.method not in supported_methods:
             raise ValueError(
@@ -261,6 +257,7 @@ class InputDataset:
         then the data from all datasets will be concatenated along the dimension that isn't shared
         (e.g. two datasets that coincide in space and time will only differ in the feature dimension,
         so the two will be combined by concatenating along the feature dimension).
+        If a single shared coordinate cannot be found then an exception will be raised.
     open_with: Optional[OpenWith]
         Optional configuration specifying the Xarray loading method and keyword arguments.
     variables: Union[List[str], Dict[str, Dict[str, ValueSelection]]]

@@ -84,14 +84,14 @@ def test_open_with_kwargs_must_be_dictionary():
         OpenWith(method="open_dataset", kwargs=[])
 
 
-def test_xarray_prefixed_method(tmp_path):
+def test_open_dataset_method(tmp_path):
     path = tmp_path / "single.nc"
     create_netcdf_file(path, "2024-01-01", 10)
 
     ds = load_input_dataset(
         str(path),
         open_with=OpenWith(
-            method="xr.open_dataset",
+            method="open_dataset",
             kwargs={"engine": "scipy"},
         ),
     )

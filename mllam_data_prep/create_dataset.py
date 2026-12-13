@@ -34,10 +34,7 @@ if Version(zarr.__version__) >= Version("3"):
 else:
     from numcodecs import Blosc
 
-# The config versions defined in SUPPORTED_CONFIG_VERSIONS are the ones currently supported.
-# The `extra` field added in v0.5.0 and the `derived_variables` field added in v0.6.0 are optional.
-# The `open_with` field added in v0.8.0 is also optional, so older configurations remain supported.
-# Configurations without `open_with` continue to use the existing Zarr-to-NetCDF fallback.
+# Since v0.2.0 only optional config fields are introduced: `extra` (v0.5.0), `derived_variables` (v0.6.0) and `open_with` (v0.8.0). Older configuration remain supported:
 SUPPORTED_CONFIG_VERSIONS = [
     "v0.2.0",
     "v0.5.0",

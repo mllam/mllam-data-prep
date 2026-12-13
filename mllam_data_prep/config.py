@@ -266,7 +266,7 @@ class DimMapping:
     - "stack":
         Stacks the provided coordinates and maps the result to the output dimension.
 
-        E.g. `{"grid_index": {"method": "stack", "dims": ["x", "y"]}` will stack the "x" and "y"
+        E.g. `{"grid_index": {"method": "stack", "dims": ["x", "y"]}}` will stack the "x" and "y"
         dimensions in the input dataset into a new "grid_index" dimension in the output.
 
     Attributes:
@@ -504,7 +504,33 @@ class Output:
 
 @dataclass
 class Config(dataclass_wizard.JSONWizard, dataclass_wizard.YAMLWizard):
-    """Configuration for the model."""
+    """Configuration for the model.
+
+    Attributes:
+        schema_version: Version of the config file schema.
+        dataset_version: Version of the dataset itself.
+        architecture: Information about the model architecture this dataset is intended for.
+        inputs: Input datasets for the model.
+
+    Attributes
+    ----------
+    output: Output
+        Information about the structure of the output from mllam-data-prep, you should set this
+        to matchthe model architecture this dataset is intended for. This
+        covers defining what input variables the architecture expects (and the dimensions of each),
+        the expected value range for each coordinate, and the chunking information for each dimension.
+    inputs: Dict[str, InputDataset]
+        Input datasets for the model. The keys are the names of the datasets and the values are
+        the input dataset configurations.
+    extra: Dict[str, Any]
+        Extra information to include in the config file. This will be ignored by the
+        `mllam_data_prep` library, but can be used to include additional information
+        that is useful for the user.
+    schema_version: str
+        Version string for the config file schema.
+    dataset_version: str
+        Version string for the dataset itself.
+    """
 
     output: Output
     inputs: Dict[str, InputDataset]
@@ -521,6 +547,7 @@ class Config(dataclass_wizard.JSONWizard, dataclass_wizard.YAMLWizard):
 
 class UnsupportedMllamDataPrepVersion(Exception):
     pass
+
 
 
 def find_config_differences(
@@ -575,7 +602,6 @@ def find_config_differences(
         return differences
 
     return None
-
 
 if __name__ == "__main__":
     import argparse

@@ -111,7 +111,7 @@ def _merge_dataarrays_by_target(dataarrays_by_target):
                         f"the required '{attr}' attribute."
                     )
 
-                attr_value = da_copy.attrs[attr]
+                attr_value = da_copy.attrs.pop(attr)
 
                 da_copy = da_copy.assign_coords(
                     {
@@ -235,15 +235,6 @@ def create_dataset(
         if input_config.missing_data is not None
         and input_config.missing_data.create_mask
     }
-
-    # Collect output dimensions mapped by all inputs contributing
-    # to each target. Static inputs may omit dimensions such as time.
-    output_dims_by_target: defaultdict[str, set[str]] = defaultdict(set)
-
-    for input_config in config.inputs.values():
-        output_dims_by_target[input_config.target_output_variable].update(
-            input_config.dim_mapping.keys()
-        )
 
     for dataset_name, input_config in config.inputs.items():
         path = input_config.path
@@ -370,20 +361,6 @@ def create_dataset(
         )
 
         dim_mapping = input_config.dim_mapping
-
-        # Every output dimension must be mapped by at least one input
-        # contributing to this target. Individual inputs may omit
-        # dimensions that are not present in their data (e.g. time).
-        missing_dims = set(output_dims) - output_dims_by_target[target_output_var]
-
-        if missing_dims:
-            raise ValueError(
-                f"Missing dimension mapping for {missing_dims}"
-                f" for target variable {target_output_var}. Please provide"
-                " a mapping for all output dimensions across the input datasets"
-                " contributing to this target using the 'dim_mapping' key."
-            )
-
         logger.info(
             f"Mapping dimensions and variables for dataset {dataset_name} "
             f"to {target_output_var}"
@@ -564,6 +541,19 @@ def create_dataset(
                 missing_masks_by_target[target][index] = da.sel(
                     {sample_dim: common_samples}
                 )
+    # Check that the combined inputs provide all dimensions required
+    # by each output target.
+    for target, dataarrays in dataarrays_by_target.items():
+        mapped_dims = set().union(*(set(da.dims) for da in dataarrays))
+        required_dims = set(output_config.variables[target])
+        missing_dims = required_dims - mapped_dims
+
+        if missing_dims:
+            raise ValueError(
+                f"Missing dimension mapping for {missing_dims}"
+                f" for output target {target}, please provide"
+                " mappings for all output dimensions across its inputs"
+            )
 
     # Merge all input datasets only after the input loop finishes.
     ds = _merge_dataarrays_by_target(dataarrays_by_target=dataarrays_by_target)
@@ -831,3 +821,4 @@ def create_dataset_zarr(
     )
 
     logger.info(f"Wrote training-ready dataset to {fp_zarr}")
+    logger.info(ds)

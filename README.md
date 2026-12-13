@@ -409,7 +409,7 @@ The following options are supported:
 
 | Attribute | Default | Description |
 |---|---|---|
-| `max_nan_fraction` | `null` | Maximum allowed fraction of missing values, between `0` and `1`. If omitted, no missing-value threshold is checked. |
+| `max_nan_fraction` | `null` | Maximum allowed fraction of missing values, between `0` and `1`. If omitted, no missing-value threshold is checked. The threshold is checked before applying the selected strategy. With `strategy: error`, any missing values are rejected regardless of this threshold. |
 | `threshold_scope` | `per_variable` | Scope used to calculate the missing-value fraction: `global`, `per_variable`, or `per_sample`. |
 | `strategy` | `error` | Strategy for handling missing values: `error`, `fill_value`, `interpolate`, or `drop`. |
 | `fill_value` | `null` | Finite numeric value used by the `fill_value` strategy. |

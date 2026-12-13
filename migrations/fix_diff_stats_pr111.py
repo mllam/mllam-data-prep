@@ -61,7 +61,10 @@ reported as already correct.
 
 Models trained with the wrong statistics (e.g. neural-lam, which rescales
 predicted state increments with `diff_mean`/`diff_std`) used the wrong
-normalisation; patching the dataset does not change existing checkpoints.
+normalisation. neural-lam reads these statistics from the dataset whenever a
+model is built, not from the checkpoint, so patching a dataset also changes how
+existing checkpoints trained on it behave. Copy the dataset first if you need to
+reproduce those models.
 """
 import argparse
 import datetime

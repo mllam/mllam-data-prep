@@ -30,8 +30,11 @@ a `diff_*` op was computed on data that had been differenced one time too many.
 
 **Effect on models:** neural-lam uses `diff_mean` and `diff_std` to rescale the
 predicted state increments, so models trained on an affected dataset learned
-with the wrong scaling. Repairing the dataset does not change existing
-checkpoints.
+with the wrong scaling. neural-lam reads these statistics from the dataset
+each time a model is built, not from the checkpoint. So repairing a dataset
+also changes how existing checkpoints trained on it behave. Keep a copy of the
+unrepaired dataset if you need to reproduce those models, and retrain on the
+repaired one. See neural-lam's `migrations/README.md` for details.
 
 **What to do:** run [`fix_diff_stats_pr111.py`](fix_diff_stats_pr111.py):
 
@@ -63,8 +66,8 @@ noticeably for domains that are not square in lat/lon.
 **What to do:** there is no repair script, because the points that were cropped
 away are not in the dataset. Recreate the dataset with a version of
 mllam-data-prep that includes #116. The set of boundary grid points will change,
-so graphs and model checkpoints built on the old boundary dataset have to be
-recreated as well.
+so anything derived from the old boundary dataset (statistics, models trained
+with it as input) has to be recreated as well.
 
 To see whether a dataset used a margin:
 

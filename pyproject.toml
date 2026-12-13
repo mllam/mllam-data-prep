@@ -14,8 +14,9 @@ authors = [
     {name = "Simon Kamuk Christiansen", email = "skc@dmi.dk"},
 ]
 dependencies = [
-    "xarray>=2024.2.0",
-    "zarr>=2.17.0",
+    "xarray>=2025.1.1",
+    "zarr>=3.0.0",
+    "numcodecs>=0.14",
     "pyyaml>=6.0.1",
     "loguru>=0.7.2",
     "isodate>=0.6.1",
@@ -33,7 +34,14 @@ dependencies = [
     "gcsfs>=2024.10.0",
     "jinja2>=3.1.4",
 ]
-requires-python = ">=3.9"
+requires-python = ">=3.11"
+classifiers = [
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+]
 readme = "README.md"
 license = {text = "MIT"}
 

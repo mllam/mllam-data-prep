@@ -9,7 +9,8 @@ import xarray as xr
 import yaml
 import zarr
 from loguru import logger
-from packaging.version import Version
+from numcodecs import Blosc
+from zarr.codecs import BloscCodec
 
 from mllam_data_prep.ops import selection
 
@@ -29,10 +30,9 @@ from .ops.selection import select_by_kwargs
 from .ops.statistics import calc_stats
 from .ops.subsetting import extract_variable
 
-if Version(zarr.__version__) >= Version("3"):
-    from zarr.codecs import BloscCodec, BloscShuffle
-else:
-    from numcodecs import Blosc
+# zarr formats that the output dataset can be written in
+SUPPORTED_ZARR_FORMATS = (2, 3)
+DEFAULT_ZARR_FORMAT = 3
 
 # The config versions defined in SUPPORTED_CONFIG_VERSIONS are the ones currently supported.
 # The `extra` field in the config that was added between v0.2.0 and v0.5.0 is optional, and
@@ -365,10 +365,23 @@ def create_dataset(
     return ds
 
 
+def _get_existing_zarr_format(fp_zarr: Path) -> Optional[int]:
+    """
+    Return the zarr format (2 or 3) of an existing zarr store, or `None` if it
+    cannot be determined.
+    """
+    try:
+        return zarr.open_group(str(fp_zarr), mode="r").metadata.zarr_format
+    except Exception as ex:
+        logger.warning(f"Could not determine zarr format of {fp_zarr}: {ex}")
+        return None
+
+
 def create_dataset_zarr(
     fp_config: Path,
     fp_zarr: Optional[Union[str, Path]] = None,
     overwrite: str = "always",
+    zarr_format: int = DEFAULT_ZARR_FORMAT,
 ):
     """
     Create a dataset from the input datasets specified in the config file and
@@ -387,8 +400,18 @@ def create_dataset_zarr(
         How to handle an existing dataset at the provided path. Options are:
         - "always": Always delete the existing dataset (default)
         - "never": Never delete the existing dataset
-        - "on_config_change": Only delete the existing dataset if the configuration has changed
+        - "on_config_change": Only delete the existing dataset if the configuration
+          or the requested zarr format differs from that of the existing dataset
+    zarr_format : int, optional
+        The zarr format specification version to write the dataset with, either 2 or 3
+        (default). Use 2 if the dataset needs to be read with zarr-python < 3 or
+        other tools that do not support zarr format 3 yet.
     """
+    if zarr_format not in SUPPORTED_ZARR_FORMATS:
+        raise ValueError(
+            f"Unsupported zarr format {zarr_format}. Options are {SUPPORTED_ZARR_FORMATS}"
+        )
+
     config = Config.from_yaml_file(file=fp_config)
 
     if fp_zarr is None:
@@ -432,14 +455,23 @@ def create_dataset_zarr(
                     "set overwrite='always' to overwrite it."
                 ) from ex
 
-            if config_differences:
-                logger.info(
-                    "The existing dataset was created with a different configuration than the current one."
-                )
-                diff_yaml = yaml.dump(config_differences, default_flow_style=False)
-                logger.info(
-                    f"Differences between existing and new configuration:\n{diff_yaml}"
-                )
+            existing_zarr_format = _get_existing_zarr_format(fp_zarr)
+            zarr_format_changed = existing_zarr_format != zarr_format
+
+            if config_differences or zarr_format_changed:
+                if config_differences:
+                    logger.info(
+                        "The existing dataset was created with a different configuration than the current one."
+                    )
+                    diff_yaml = yaml.dump(config_differences, default_flow_style=False)
+                    logger.info(
+                        f"Differences between existing and new configuration:\n{diff_yaml}"
+                    )
+                if zarr_format_changed:
+                    logger.info(
+                        f"The existing dataset is stored in zarr format {existing_zarr_format}, "
+                        f"but zarr format {zarr_format} was requested."
+                    )
                 logger.info(f"Removing existing dataset at {fp_zarr}")
                 shutil.rmtree(fp_zarr)
             else:
@@ -464,15 +496,23 @@ def create_dataset_zarr(
 
     # use zstd compression since it has a good balance of speed and compression ratio
     # https://engineering.fb.com/2016/08/31/core-infra/smaller-and-faster-data-compression-with-zstandard/
-    if Version(zarr.__version__) >= Version("3"):
-        compressor = BloscCodec(cname="zstd", clevel=3, shuffle=BloscShuffle.bitshuffle)
-        encoding = {v: {"compressors": compressor} for v in ds.data_vars}
+    # zarr format 2 and 3 use different codec classes for the same compressor
+    if zarr_format == 3:
+        compressor = BloscCodec(cname="zstd", clevel=3, shuffle="bitshuffle")
     else:
-        compressor = Blosc(cname="zstd", clevel=1, shuffle=Blosc.BITSHUFFLE)
-        encoding = {v: {"compressor": compressor} for v in ds.data_vars}
+        compressor = Blosc(cname="zstd", clevel=3, shuffle=Blosc.BITSHUFFLE)
+    encoding = {v: {"compressors": compressor} for v in ds.data_vars}
 
     # default mode to "w-" so that an error is raised if the dataset already exists
-    ds.to_zarr(fp_zarr, consolidated=True, mode="w-", encoding=encoding)
-    logger.info(f"Wrote training-ready dataset to {fp_zarr}")
+    ds.to_zarr(
+        fp_zarr,
+        consolidated=True,
+        mode="w-",
+        encoding=encoding,
+        zarr_format=zarr_format,
+    )
+    logger.info(
+        f"Wrote training-ready dataset to {fp_zarr} (zarr format {zarr_format})"
+    )
 
     logger.info(ds)

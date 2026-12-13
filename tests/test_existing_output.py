@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 import pytest
 import xarray as xr
+import zarr
 
 import mllam_data_prep.config as mdp_config
 from mllam_data_prep.create_dataset import create_dataset_zarr
@@ -106,6 +107,42 @@ def test_handle_existing_dataset_on_config_change_different_config(
             overwrite="on_config_change",
         )
         mock_rmtree.assert_called_once_with(mock_zarr_path)
+
+
+@pytest.mark.parametrize("existing_zarr_format", [2, 3])
+@pytest.mark.parametrize("requested_zarr_format", [2, 3])
+def test_handle_existing_dataset_on_config_change_zarr_format(
+    mock_config, mock_zarr_path, existing_zarr_format, requested_zarr_format
+):
+    """
+    Test that with `overwrite="on_config_change"` and an unchanged config, the
+    existing dataset is only recreated if the requested zarr format differs
+    from the zarr format of the existing dataset.
+    """
+    config_path = mock_zarr_path.parent / "config.yaml"
+    mock_config.to_yaml_file(config_path)
+    ds = xr.Dataset(
+        attrs={"mdp_version": "v0.6.0", "creation_config": mock_config.to_yaml()}
+    )
+    ds.to_zarr(str(mock_zarr_path), zarr_format=existing_zarr_format)
+    fn_rmtree = shutil.rmtree
+    with patch("shutil.rmtree") as mock_rmtree:
+        mock_rmtree.side_effect = fn_rmtree
+        create_dataset_zarr(
+            fp_config=config_path,
+            fp_zarr=str(mock_zarr_path),
+            overwrite="on_config_change",
+            zarr_format=requested_zarr_format,
+        )
+        if existing_zarr_format == requested_zarr_format:
+            mock_rmtree.assert_not_called()
+        else:
+            mock_rmtree.assert_called_once_with(mock_zarr_path)
+
+    written_zarr_format = zarr.open_group(
+        str(mock_zarr_path), mode="r"
+    ).metadata.zarr_format
+    assert written_zarr_format == requested_zarr_format
 
 
 def test_handle_existing_dataset_older_version(mock_config, mock_zarr_path):

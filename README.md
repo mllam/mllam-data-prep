@@ -66,6 +66,19 @@ Example output:
 
 ![](docs/example_output.png)
 
+#### Choosing the zarr format of the output
+
+By default the output dataset is written in [zarr format 3](https://zarr-specs.readthedocs.io/en/latest/v3/core/index.html).
+If the dataset needs to be read by tools that only support zarr format 2
+(e.g. `zarr-python<3`), use the `--zarr-format` flag:
+
+```bash
+mllam_data_prep example.danra.yaml --zarr-format 2
+```
+
+When calling `mllam_data_prep.create_dataset_zarr(...)` from python the same
+can be achieved with the `zarr_format` argument.
+
 
 #### Creating large datasets (with `dask.distributed`)
 

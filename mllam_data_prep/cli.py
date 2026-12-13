@@ -5,7 +5,11 @@ from pathlib import Path
 
 from loguru import logger
 
-from .create_dataset import create_dataset_zarr
+from .create_dataset import (
+    DEFAULT_ZARR_FORMAT,
+    SUPPORTED_ZARR_FORMATS,
+    create_dataset_zarr,
+)
 
 # Attempt to import psutil and dask.distributed modules
 DASK_DISTRIBUTED_AVAILABLE = True
@@ -45,6 +49,13 @@ def call(args=None):
         help="Overwrite existing zarr dataset if it exists",
         choices=["always", "never", "on_config_change"],
         default="always",
+    )
+    parser.add_argument(
+        "--zarr-format",
+        help="Zarr format specification version to write the output dataset with",
+        type=int,
+        choices=SUPPORTED_ZARR_FORMATS,
+        default=DEFAULT_ZARR_FORMAT,
     )
     args = parser.parse_args(args)
 
@@ -87,5 +98,8 @@ def call(args=None):
         logger.info(f"Dashboard link: {cluster.dashboard_link}")
 
     create_dataset_zarr(
-        fp_config=args.config, fp_zarr=args.output, overwrite=args.overwrite
+        fp_config=args.config,
+        fp_zarr=args.output,
+        overwrite=args.overwrite,
+        zarr_format=args.zarr_format,
     )

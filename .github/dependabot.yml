@@ -1,23 +1,23 @@
 version: 2
+
+# Bundle all updates into a single quarterly PR, so that the changelog entries
+# added by the dependabot-auto-changelog workflow can't conflict between PRs.
+multi-ecosystem-groups:
+  quarterly-deps:
+    schedule:
+      interval: quarterly
+
 updates:
 - package-ecosystem: github-actions
   directory: /
-  schedule:
-    interval: quarterly
+  patterns: ["*"]
+  multi-ecosystem-group: quarterly-deps
   cooldown:
     default-days: 7
-  groups:
-    gha-patches:
-      update-types:
-      - patch
 
-- package-ecosystem: "pre-commit"
-  directory: "/"
-  schedule:
-    interval: "quarterly"
+- package-ecosystem: pre-commit
+  directory: /
+  patterns: ["*"]
+  multi-ecosystem-group: quarterly-deps
   cooldown:
     default-days: 7
-  groups:
-    pre-commit-all:
-      patterns:
-        - "*"

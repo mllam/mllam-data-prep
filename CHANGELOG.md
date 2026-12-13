@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [unreleased](https://github.com/mllam/mllam-data-prep/compare/v0.7.0...HEAD)
 
 ### Added
-- add `migrations/` folder with scripts and instructions for checking and repairing existing datasets affected by bugs that have since been fixed, starting with `fix_diff_stats_pr111.py`, which repairs in place the statistics affected by the `calc_stats` mutation bug ([\#111](https://github.com/mllam/mllam-data-prep/pull/111)), and instructions for datasets affected by the convex hull margin bug ([\#116](https://github.com/mllam/mllam-data-prep/pull/116)) [\#XXX](https://github.com/mllam/mllam-data-prep/pull/XXX) @Sharkyii
+- add `migrations/` folder with scripts and instructions for checking and repairing existing datasets affected by bugs that have since been fixed, starting with `fix_diff_stats_pr111.py`, which repairs in place the statistics affected by the `calc_stats` mutation bug ([\#111](https://github.com/mllam/mllam-data-prep/pull/111)), and instructions for datasets affected by the convex hull margin bug ([\#116](https://github.com/mllam/mllam-data-prep/pull/116)) [\#137](https://github.com/mllam/mllam-data-prep/pull/137) @Sharkyii
 
 ### Changed
 - consider full time information for derived calculation of TOA radiation [\#84](https://github.com/mllam/mllam-data-prep/pull/84) @observingClouds

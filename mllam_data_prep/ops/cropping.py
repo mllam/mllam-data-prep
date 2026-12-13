@@ -205,9 +205,20 @@ def shortest_distance_to_arc(
     Cartesian (x, y, z) coordinates.
 
     Arcs with identical endpoints are treated as a single point, i.e. the
-    distance to the endpoint is returned. Arcs with antipodal endpoints don't
-    define a unique great circle and are not supported (the convex hull of a
-    domain that fits within a hemisphere never has such arcs).
+    distance to the endpoint is returned.
+
+    Notes
+    -----
+    Antipodal endpoints (two points on exactly opposite sides of the globe)
+    do not define a unique great circle, so the distance to an arc between
+    them is undefined, and these are not detected: their cross product is
+    floating-point noise (~1e-16) rather than zero, so it is normalized into
+    an arbitrary great circle. For cropping this means the regional domain
+    must fit within a hemisphere. A domain that includes antipodal points
+    spans at least half the globe, has no well-defined convex hull, and so
+    cannot be cropped to. For any domain that fits within a hemisphere, every
+    convex hull edge is shorter than half a great circle, so its endpoints are
+    never antipodal.
 
     Parameters
     ----------

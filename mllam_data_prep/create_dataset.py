@@ -76,82 +76,57 @@ def _check_dataset_attributes(ds, expected_attributes, dataset_name):
 def _merge_dataarrays_by_target(dataarrays_by_target):
     attrs_to_keep = ["source_dataset"]
     dataarrays = []
-
     for target, das in dataarrays_by_target.items():
         logger.info(f"Merging dataarrays for target variable `{target}`")
-
         concat_dim = None
-
         for da in das:
             d = da.attrs.get("variables_mapping_dim", None)
-
             if d is None:
                 raise ValueError(
-                    f"Dataarray for target {target} does not have "
-                    "the 'variables_mapping_dim' attribute"
+                    f"Dataarray for target {target} does not have the 'variables_mapping_dim' attribute"
                 )
-
             if concat_dim is not None and d != concat_dim:
                 raise ValueError(
-                    f"Dataarrays for target {target} have different "
-                    f"'variables_mapping_dim' attributes: {d} != {concat_dim}"
+                    f"Dataarrays for target {target} have different 'variables_mapping_dim' attributes: {d} != {concat_dim}"
                 )
-
             concat_dim = d
 
-        dataarrays_to_concat = []
-
         for da in das:
-            da_copy = da.copy(deep=False)
-
             for attr in attrs_to_keep:
-                if attr not in da_copy.attrs:
-                    raise ValueError(
-                        f"Dataarray for target {target} is missing "
-                        f"the required '{attr}' attribute."
-                    )
-
-                attr_value = da_copy.attrs.pop(attr)
-
-                da_copy = da_copy.assign_coords(
-                    {
-                        f"{concat_dim}_{attr}": (
-                            concat_dim,
-                            [attr_value] * int(da_copy[concat_dim].count()),
-                        )
-                    }
+                # create a aux coord for each attribute we want to keep
+                # (for example the name of the source dataset)
+                # so that we have this in the resulting dataset
+                da.coords[f"{concat_dim}_{attr}"] = xr.DataArray(
+                    [da.attrs.pop(attr)] * int(da[concat_dim].count()),
+                    dims=[concat_dim],
                 )
 
-            dataarrays_to_concat.append(da_copy)
-
-        da_target = xr.concat(dataarrays_to_concat, dim=concat_dim)
+        da_target = xr.concat(das, dim=concat_dim)
         da_target.name = target
         dataarrays.append(da_target)
 
+    # by doing a merge with join="exact" we make sure that the dataarrays
+    # are aligned along the same dimensions, and that the coordinates are
+    # the same for all dataarrays. Otherwise xarray will fill in with NaNs
+    # for any missing coordinate values
     try:
         ds = xr.merge(dataarrays, join="exact")
-
     except ValueError as ex:
-        if ex.args and ex.args[0].startswith("cannot align objects with join='exact'"):
+        if ex.args[0].startswith("cannot align objects with join='exact'"):
 
             def _summarize(da):
                 dims = ", ".join([f"{k}: {v}" for k, v in da.sizes.items()])
                 return f"{da.name} ({dims})\n{da.coords}"
 
             coord_summaries = "\n".join([_summarize(da) for da in dataarrays])
-
             raise InvalidConfigException(
-                f"Couldn't merge together the dataarrays for all targets "
-                f"({', '.join(dataarrays_by_target.keys())}). "
-                "This is likely because the dataarrays have different "
-                "dimensions or coordinates. "
+                f"Couldn't merge together the dataarrays for all targets ({', '.join(dataarrays_by_target.keys())}). "
+                "This is likely because the dataarrays have different dimensions or coordinates. "
                 f"Dataarray coords:\n{coord_summaries}"
-                "Maybe you need to give the 'feature' dimension a unique "
-                "name for each target variable?"
+                "Maybe you need to give the 'feature' dimension a unique name for each target variable?"
             ) from ex
-
-        raise
-
+        else:
+            raise ex
     return ds
 
 

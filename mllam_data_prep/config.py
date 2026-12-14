@@ -15,11 +15,19 @@ class InvalidConfigException(Exception):
 
 def validate_config(config_inputs):
     """
-    Validate input dataset configuration, including variable definitions
-    and missing-data handling options.
+    Validate that, in the config:
+    - either `variables` or `derived_variables` are present in the config
+    - if both `variables` and `derived_variables` are present, that they don't
+      add the same variables to the dataset
+
+    Parameters
+    ----------
+    config_inputs: Dict[str, InputDataset]
+
+    Returns
+    -------
     """
     for input_dataset_name, input_dataset in config_inputs.items():
-        # Preserve the existing variable validation.
         if not input_dataset.variables and not input_dataset.derived_variables:
             raise InvalidConfigException(
                 f"Input dataset '{input_dataset_name}' is missing the keys `variables` and/or"
@@ -28,6 +36,7 @@ def validate_config(config_inputs):
                 " `derived_variables` section."
             )
         elif input_dataset.variables and input_dataset.derived_variables:
+            # Check so that there are no overlapping variables
             if isinstance(input_dataset.variables, list):
                 variable_vars = input_dataset.variables
             elif isinstance(input_dataset.variables, dict):
@@ -40,7 +49,7 @@ def validate_config(config_inputs):
             derived_variable_vars = input_dataset.derived_variables.keys()
             common_vars = list(set(variable_vars) & set(derived_variable_vars))
 
-            if common_vars:
+            if len(common_vars) > 0:
                 raise InvalidConfigException(
                     "Both `variables` and `derived_variables` include the following variables name(s):"
                     f" '{', '.join(common_vars)}'. This is not allowed. Make sure that there"

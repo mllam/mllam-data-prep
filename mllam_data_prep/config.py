@@ -228,7 +228,7 @@ class DerivedVariable:
 
     Attributes:
         kwargs: Variables required for calculating the derived variable.
-        function: Function used for calculating the variable.
+        function: Function used to calculate the derived variable.
         attrs: Attributes (e.g. `units` and `long_name`) to set for the derived variable.
     """
 
@@ -259,9 +259,9 @@ class DimMapping:
         will stack all variables in the input dataset along the "state_feature" dimension in the output
         and the coordinate values will be given as f"{var_name}{altitude}m" where `var_name` is the name
         of the variable and `altitude` is the value of the "altitude" coordinate.
-        If any dimensions are specified in the `dims` attribute, then these dimensions will
-        also be stacked into this new dimension, and the `name_format` attribute can be used
-        to use the coordinate values from the stacked dimensions in the new coordinate values.
+        If any dimensions are specified in the `dims` attribute, then the these dimensions will
+        also be stacked into this new dimension, and the `name_format` attribute can be used to
+        use the coordinate values from the stacked dimensions in the new coordinate values.
 
     - "stack":
         Stacks the provided coordinates and maps the result to the output dimension.
@@ -279,7 +279,7 @@ class DimMapping:
     method: str
         The method used for mapping. The options are:
         - "rename": Renames a dimension in the dataset to a new name.
-        - "stack_variables_by_var_name": Stacks all variables along a new dimension that is mapped to the output dimension given.
+        - "stack_variables_by_var_name": Stacks all variables along a new dimension that is mapped to the output dimensions name given.
         - "stack": Stacks the provided coordinates and maps the result to the output dimension.
     dims: List[str]
         The dimensions to be mapped when using the "stack" or "stack_variables_by_var_name" methods.
@@ -339,10 +339,10 @@ class InputDataset:
         to this input dimension for the output variable.
     target_output_variable: str
         The name of the output variable (i.e. the name of a variable that that is expected by
-        the architecture to exist in the training dataset). If multiple datasets map to the same
-        variable, then the data from all datasets will be concatenated along the dimension that isn't
-        shared (e.g. two datasets that coincide in space and time will only differ in the feature
-        dimension, so the two will be combined by concatenating along the feature dimension).
+        the architecture to exist in the training dataset). If multiple datasets map to the same variable,
+        then the data from all datasets will be concatenated along the dimension that isn't shared
+        (e.g. two datasets that coincide in space and time will only differ in the feature dimension,
+        so the two will be combined by concatenating along the feature dimension).
         If a single shared coordinate cannot be found then an exception will be raised.
     variables: Union[List[str], Dict[str, Dict[str, ValueSelection]]]
         List of the variables to select from the dataset. E.g. `["temperature", "precipitation"]`
@@ -369,8 +369,8 @@ class InputDataset:
 class Statistics:
     """
     Define the statistics to compute for the output dataset, this includes defining
-    the statistics to compute and the dimensions to compute the statistics over.
-    The statistics will be computed for each variable in the output dataset separately.
+    the the statistics to compute and the dimensions to compute the statistics over.
+    The statistics will be computed for each variable in the output dataset seperately.
 
     Attributes
     ----------
@@ -412,7 +412,9 @@ class Splitting:
         The dimension to split the dataset along, e.g. "time", this must be provided if splits are defined.
 
     splits: Dict[str, Split]
-        Defines the `start` and `end` coordinate value (e.g. time) for each split.
+        Defines the splits of the dataset, the keys are the names of the splits and the values
+        are the `Split` objects defining the start and end of the split. Optionally, the
+        `compute_statistics` attribute can be used to define the statistics to compute for the split.
     """
 
     dim: str
@@ -441,9 +443,9 @@ class ConvexHullCropping:
         The width (in degrees) of the margin applied to the convex hull
         boundary of the interior dataset used to define the cropping domain.
     interior_dataset_config_path: str
-        The path to the configuration file for the dataset defining the interior domain.
+        The path to the configuration file for the dataset defining the interior domain
     include_interior_points: bool
-        Whether to include the points inside the convex hull of the interior dataset.
+        Whether to include the points inside the convex hull of the interior dataset
     """
 
     margin_width_degrees: float
@@ -466,7 +468,7 @@ class Output:
         architecture. The keys are the variable names to create and the values are lists of
         the dimensions. E.g. `{"static": ["grid_index", "feature"], "state": ["time",
         "grid_index", "state_feature"]}` would define that the architecture expects a variable
-        named "static" with dimensions "grid_index" and "feature", and a variable named "state" with
+        named "static" with dimensions "grid_index" and "feature" and a variable named "state" with
         dimensions "time", "grid_index", and "state_feature".
 
     coord_ranges: Dict[str, Range]
@@ -491,8 +493,9 @@ class Output:
 
     domain_cropping: ConvexHullCropping
         Defines the method applied for cropping the spatial domain before writing
-        the transformed output dataset. This can be used to create a dataset with data
-        in a boundary around a limited-area domain.
+        the transformed output dataset. This is typically used when you want to
+        create a dataset to provide data in a boundary around a limited-area
+        domain.
     """
 
     variables: Dict[str, List[str]]
@@ -560,21 +563,22 @@ def find_config_differences(
     Parameters
     ----------
     config : Config
-        The configuration object to compare against.
+        The configuration object to compare against
     ds_existing : xr.Dataset
-        The existing dataset to compare against.
+        The existing dataset to compare against
 
     Returns
     -------
     Union[None, dict]
-        If the configurations are the same, returns None. If they are different,
-        returns a dictionary of the differences.
+        If the configurations are the same, returns None. If they are different, returns
+        a dictionary of the differences.
 
     Raises
     ------
     UnsupportedMllamDataPrepVersion
         If the existing dataset was created with an older version of mllam-data-prep
-        that does not have the `creation_config` attribute.
+        that does not have the `creation_config` attribute
+
     """
     required_mdp_version = Version("v0.6.0")
 
@@ -586,21 +590,20 @@ def find_config_differences(
             f"(added in v{required_mdp_version}). Please delete the existing dataset "
             "or set overwrite='always' to overwrite it."
         )
+    else:
+        existing_config_yaml = ds_existing.attrs.get("creation_config", None)
+        if existing_config_yaml is None:
+            raise ValueError(
+                "The provided dataset does not have a creation_config attribute"
+            )
+        existing_config = Config.from_yaml(existing_config_yaml)
+        if existing_config != config:
+            differences = DeepDiff(
+                existing_config.to_dict(), config.to_dict(), ignore_order=True
+            ).to_dict()
+            return differences
 
-    existing_config_yaml = ds_existing.attrs.get("creation_config", None)
-    if existing_config_yaml is None:
-        raise ValueError(
-            "The provided dataset does not have a creation_config attribute"
-        )
-
-    existing_config = Config.from_yaml(existing_config_yaml)
-    if existing_config != config:
-        differences = DeepDiff(
-            existing_config.to_dict(), config.to_dict(), ignore_order=True
-        ).to_dict()
-        return differences
-
-    return None
+        return None
 
 
 if __name__ == "__main__":
@@ -614,7 +617,6 @@ if __name__ == "__main__":
 
     assert args.f.endswith(".yaml"), "Config file must have a .yaml extension."
     config = Config.from_yaml_file(args.f)
-
     import rich
 
     rich.print(config)

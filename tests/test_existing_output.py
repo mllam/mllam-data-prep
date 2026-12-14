@@ -253,3 +253,93 @@ def test_create_dataset_resolves_nested_interior_config_paths(
                 config=mdp_config.Config.from_yaml_file(parent_path),
                 config_dir=parent_path.parent,
             )
+
+
+def test_create_dataset_passes_open_with():
+    open_with = {
+        "method": "open_mfdataset",
+        "kwargs": {"combine": "by_coords"},
+    }
+
+    input_config = mdp_config.InputDataset(
+        path="unused.nc",
+        dims=["time", "grid_index"],
+        dim_mapping={
+            "time": mdp_config.DimMapping(
+                method="rename",
+                dim="time",
+            ),
+            "grid_index": mdp_config.DimMapping(
+                method="rename",
+                dim="grid_index",
+            ),
+            "feature": mdp_config.DimMapping(
+                method="stack_variables_by_var_name",
+                dims=["time", "grid_index"],
+                name_format="{var_name}",
+            ),
+        },
+        target_output_variable="state",
+        variables=["temperature"],
+        open_with=open_with,
+    )
+
+    config = mdp_config.Config(
+        schema_version="v0.6.0",
+        dataset_version="v1.0.0",
+        inputs={"test_input": input_config},
+        output=mdp_config.Output(
+            variables={
+                "state": ["time", "grid_index", "feature"],
+            }
+        ),
+    )
+
+    input_ds = xr.Dataset(
+        {
+            "temperature": (
+                ("time", "grid_index"),
+                [[1.0]],
+            )
+        },
+        coords={
+            "time": [0],
+            "grid_index": [0],
+        },
+    )
+
+    mapped_da = xr.DataArray(
+        [[[1.0]]],
+        dims=("time", "grid_index", "feature"),
+        coords={
+            "time": [0],
+            "grid_index": [0],
+            "feature": ["temperature"],
+        },
+        name="state",
+        attrs={"variables_mapping_dim": "feature"},
+    )
+
+    with (
+        patch.object(
+            create_dataset_module,
+            "load_input_dataset",
+            return_value=input_ds,
+        ) as mock_loader,
+        patch.object(
+            create_dataset_module,
+            "map_dims_and_variables",
+            return_value=mapped_da,
+        ),
+        patch.object(
+            create_dataset_module,
+            "chunk_dataset",
+            side_effect=lambda ds, chunks: ds,
+        ),
+    ):
+        create_dataset_module.create_dataset(config=config)
+
+    mock_loader.assert_called_once_with(
+        fp="unused.nc",
+        open_with=open_with,
+    )

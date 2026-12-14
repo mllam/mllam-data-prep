@@ -384,6 +384,17 @@ inputs:
 The `inputs` section defines the source datasets to extract data from. Each source dataset is defined by a key (e.g. `danra_height_levels`) which names the source dataset, and the attributes of the source dataset:
 
 - `path`: the path to the source dataset. This can be a local path or a URL to e.g. a zarr dataset or netCDF file, anything that can be read by `xarray.open_dataset(...)`.
+- `open_with`: optionally configures how the source dataset is opened with Xarray. The `method` can be `open_dataset`, `open_mfdataset`, or `open_zarr`. The `kwargs` dictionary contains keyword arguments passed to the selected Xarray method.
+
+  Example:
+
+  ```yaml
+  open_with:
+    method: open_mfdataset
+    kwargs:
+      combine: by_coords
+  ```
+  If omitted, the default behavior tries `xarray.open_zarr` first and falls back to `xarray.open_dataset` if it raises a `ValueError`.
 - `dims`: the dimensions that the source dataset is expected to have. This is used to check that the source dataset has the expected dimensions and also makes it clearer in the config file what the dimensions of the source dataset are.
 - `variables`: selects which variables to extract from the source dataset. This may either be a list of variable names, or a dictionary where each key is the variable name and the value defines a dictionary of coordinates to do selection on. When doing selection you may also optionally define the units of the variable to check that the units of the variable match the units of the variable in the model architecture.
 - `target_output_variable`: the variable in the model architecture that the source dataset should be mapped to.

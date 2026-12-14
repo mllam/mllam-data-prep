@@ -20,7 +20,7 @@ def create_netcdf_file(path, timestamp, value):
             "longitude": [70, 80],
         },
     )
-    ds.to_netcdf(path, engine="scipy")
+    ds.to_netcdf(path, engine="h5netcdf")
 
 
 def test_open_dataset(tmp_path):
@@ -31,7 +31,7 @@ def test_open_dataset(tmp_path):
         str(path),
         open_with=OpenWith(
             method="open_dataset",
-            kwargs={"engine": "scipy"},
+            kwargs={"engine": "h5netcdf"},
         ),
     )
 
@@ -52,7 +52,7 @@ def test_open_mfdataset(tmp_path):
             method="open_mfdataset",
             kwargs={
                 "combine": "by_coords",
-                "engine": "scipy",
+                "engine": "h5netcdf",
             },
         ),
     )
@@ -92,7 +92,7 @@ def test_open_dataset_method(tmp_path):
         str(path),
         open_with=OpenWith(
             method="open_dataset",
-            kwargs={"engine": "scipy"},
+            kwargs={"engine": "h5netcdf"},
         ),
     )
 

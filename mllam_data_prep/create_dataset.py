@@ -39,7 +39,6 @@ if Version(zarr.__version__) >= Version("3"):
 else:
     from numcodecs import Blosc
 
-
 # The config versions defined in SUPPORTED_CONFIG_VERSIONS are the ones currently supported.
 # The `extra` field in the config that was added between v0.2.0 and v0.5.0 is optional, and
 # the `derived_variables` field in the config added in v0.6.0 is also optional, so we can
@@ -231,10 +230,7 @@ def create_dataset(
             raise Exception(f"Error loading dataset {dataset_name} from {path}") from ex
 
         if input_config.coord_ranges is not None:
-            ds_input = selection.select_by_kwargs(
-                ds_input,
-                **input_config.coord_ranges,
-            )
+            ds_input = selection.select_by_kwargs(ds_input, **input_config.coord_ranges)
 
         # Initialize the output dataset
         ds = xr.Dataset()
@@ -357,10 +353,7 @@ def create_dataset(
                 f" produce variable {target_output_var} from dataset {dataset_name}"
             ) from ex
 
-        da_target.attrs = {
-            **da_target.attrs,
-            "source_dataset": dataset_name,
-        }
+        da_target.attrs["source_dataset"] = dataset_name
 
         # only need to do selection for the coordinates that the input dataset actually has
         if output_coord_ranges is not None:
@@ -373,10 +366,7 @@ def create_dataset(
                 k: w for k, w in output_coord_ranges.items() if k in output_dims
             }
 
-            da_target = select_by_kwargs(
-                da_target,
-                **output_coord_ranges_tmp,
-            )
+            da_target = select_by_kwargs(da_target, **output_coord_ranges_tmp)
 
         dataarrays_by_target[target_output_var].append(da_target)
 
@@ -633,7 +623,6 @@ def create_dataset(
     # these are given integer values. This will for example apply when stacking
     # (x, y)-coordinates to a grid-index coordinate. These need unique values
     # for later reference.
-    # Ensure dimensions without coordinate values are assigned integer values.
     for d in ds.dims:
         if d not in ds.coords:
             ds[d] = np.arange(ds[d].size)

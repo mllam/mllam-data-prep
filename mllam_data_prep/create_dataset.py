@@ -549,10 +549,9 @@ def create_dataset(
     # need to drop the encoding so that we can write to zarr with new chunksizes
     ds = ds.drop_encoding()
 
-    logger.info(f"Chunking dataset with {chunking_config}")
-
     # default to making a single chunk for each dimension if chunksize is not specified
     # in the config
+    logger.info(f"Chunking dataset with {chunking_config}")
     chunks = {dim: chunking_config.get(dim, int(ds[dim].count())) for dim in ds.dims}
 
     ds = chunk_dataset(ds, chunks)

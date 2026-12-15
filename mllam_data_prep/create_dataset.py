@@ -40,6 +40,10 @@ else:
     from numcodecs import Blosc
 
 
+# The config versions defined in SUPPORTED_CONFIG_VERSIONS are the ones currently supported.
+# The `extra` field in the config that was added between v0.2.0 and v0.5.0 is optional, and
+# the `derived_variables` field in the config added in v0.6.0 is also optional, so we can
+# support v0.2.0, v0.5.0, and v0.6.0
 SUPPORTED_CONFIG_VERSIONS = [
     "v0.2.0",
     "v0.5.0",
@@ -49,6 +53,7 @@ SUPPORTED_CONFIG_VERSIONS = [
 
 
 def _check_dataset_attributes(ds, expected_attributes, dataset_name):
+    # check that the dataset has the expected attributes with the expected values
     missing_attributes = set(expected_attributes.keys()) - set(ds.attrs.keys())
 
     if len(missing_attributes) > 0:
@@ -56,6 +61,7 @@ def _check_dataset_attributes(ds, expected_attributes, dataset_name):
             f"Dataset {dataset_name} is missing the following attributes: {missing_attributes}"
         )
 
+    # check for attributes having the wrong value
     incorrect_attributes = {
         key: val for key, val in expected_attributes.items() if ds.attrs[key] != val
     }
@@ -233,6 +239,7 @@ def create_dataset(
                 **input_config.coord_ranges,
             )
 
+        # Initialize the output dataset
         ds = xr.Dataset()
         ds.attrs.update(ds_input.attrs)
 
@@ -358,7 +365,13 @@ def create_dataset(
             "source_dataset": dataset_name,
         }
 
+        # only need to do selection for the coordinates that the input dataset actually has
         if output_coord_ranges is not None:
+            # Use a temporary dict to apply selection on coordinate ranges to avoid
+            # modifying the original ranges given in the config. This is needed because
+            # static features, for example, do not have a time dimension. Hence, the time
+            # based selection returns an empty dictionary, which should not overwrite the
+            # selection for the other variables.
             output_coord_ranges_tmp = {
                 k: w for k, w in output_coord_ranges.items() if k in output_dims
             }
@@ -555,10 +568,13 @@ def create_dataset(
             ds[mask_name] = ds_missing_masks[target].astype(bool)
             missing_mask_variable_names.add(mask_name)
 
+    # need to drop the encoding so that we can write to zarr with new chunksizes
     ds = ds.drop_encoding()
 
     logger.info(f"Chunking dataset with {chunking_config}")
 
+    # default to making a single chunk for each dimension if chunksize is not specified
+    # in the config
     chunks = {dim: chunking_config.get(dim, int(ds[dim].count())) for dim in ds.dims}
 
     ds = chunk_dataset(ds, chunks)
@@ -601,6 +617,8 @@ def create_dataset(
                     for var_name, da in op_dataarrays.items():
                         ds[f"{var_name}__{split_name}__{op}"] = da
 
+        # add a new variable which contains the start, stop for each split, the coords would then be the split names
+        # and the data would be the start, stop values
         split_vals = np.array([[split.start, split.end] for split in splits.values()])
 
         da_splits = xr.DataArray(
@@ -614,6 +632,10 @@ def create_dataset(
 
         ds["splits"] = da_splits
 
+    # ensure any dimensions for which coordinate values aren't yet set that
+    # these are given integer values. This will for example apply when stacking
+    # (x, y)-coordinates to a grid-index coordinate. These need unique values
+    # for later reference.
     # Ensure dimensions without coordinate values are assigned integer values.
     for d in ds.dims:
         if d not in ds.coords:
@@ -687,6 +709,8 @@ def create_dataset_zarr(
                 "Either delete the existing dataset or set overwrite='always' to overwrite it. "
             )
 
+            # try and parse the differences in the config in case the existing
+            # dataset was created with a supported version
             if config_differences:
                 ex_str += (
                     "The existing dataset was created with a different configuration than the current one. "
@@ -751,6 +775,8 @@ def create_dataset_zarr(
 
     logger.info("Writing dataset to zarr")
 
+    # use zstd compression since it has a good balance of speed and compression ratio
+    # https://engineering.fb.com/2016/08/31/core-infra/smaller-and-faster-data-compression-with-zstandard/
     if Version(zarr.__version__) >= Version("3"):
         compressor = BloscCodec(
             cname="zstd",
@@ -769,6 +795,7 @@ def create_dataset_zarr(
 
         encoding = {v: {"compressor": compressor} for v in ds.data_vars}
 
+    # default mode to "w-" so that an error is raised if the dataset already exists
     ds.to_zarr(
         fp_zarr,
         consolidated=True,

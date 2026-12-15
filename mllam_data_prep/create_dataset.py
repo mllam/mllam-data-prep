@@ -55,7 +55,6 @@ SUPPORTED_CONFIG_VERSIONS = [
 def _check_dataset_attributes(ds, expected_attributes, dataset_name):
     # check that the dataset has the expected attributes with the expected values
     missing_attributes = set(expected_attributes.keys()) - set(ds.attrs.keys())
-
     if len(missing_attributes) > 0:
         raise ValueError(
             f"Dataset {dataset_name} is missing the following attributes: {missing_attributes}"
@@ -65,7 +64,6 @@ def _check_dataset_attributes(ds, expected_attributes, dataset_name):
     incorrect_attributes = {
         key: val for key, val in expected_attributes.items() if ds.attrs[key] != val
     }
-
     if len(incorrect_attributes) > 0:
         s_list = "\n".join(
             [
@@ -73,7 +71,6 @@ def _check_dataset_attributes(ds, expected_attributes, dataset_name):
                 for key, val in incorrect_attributes.items()
             ]
         )
-
         raise ValueError(
             f"Dataset {dataset_name} has the following incorrect attributes: {s_list}"
         )
@@ -678,130 +675,3 @@ def create_dataset(
     return ds
 
 
-def create_dataset_zarr(
-    fp_config: Path,
-    fp_zarr: Optional[Union[str, Path]] = None,
-    overwrite: str = "always",
-):
-    
-    config = Config.from_yaml_file(file=fp_config)
-
-    if fp_zarr is None:
-        fp_zarr = fp_config.parent / fp_config.name.replace(".yaml", ".zarr")
-    else:
-        fp_zarr = Path(fp_zarr)
-
-    if fp_zarr.exists():
-        if overwrite == "never":
-            ds_existing = xr.open_zarr(fp_zarr)
-
-            try:
-                config_differences = find_config_differences(
-                    config=config,
-                    ds_existing=ds_existing,
-                )
-
-            except UnsupportedMllamDataPrepVersion:
-                config_differences = None
-
-            ex_str = (
-                f"There already exists a dataset at {fp_zarr}, and the overwrite option is set to 'never'. "
-                "Either delete the existing dataset or set overwrite='always' to overwrite it. "
-            )
-
-            # try and parse the differences in the config in case the existing
-            # dataset was created with a supported version
-            if config_differences:
-                ex_str += (
-                    "The existing dataset was created with a different configuration than the current one. "
-                    "Differences between existing and new configuration: \n"
-                    f"{yaml.dump(config_differences, default_flow_style=False)}"
-                )
-
-            raise FileExistsError(ex_str)
-
-        elif overwrite == "on_config_change":
-            try:
-                ds_existing = xr.open_zarr(fp_zarr)
-
-                config_differences = find_config_differences(
-                    config=config,
-                    ds_existing=ds_existing,
-                )
-
-            except UnsupportedMllamDataPrepVersion as ex:
-                raise FileExistsError(
-                    f"There already exists a dataset at {fp_zarr}, however it was created with an older version of mllam-data-prep "
-                    "and so doesn't contain a record of the configuration used to create it. Either delete the existing dataset or "
-                    "set overwrite='always' to overwrite it."
-                ) from ex
-
-            if config_differences:
-                logger.info(
-                    "The existing dataset was created with a different configuration than the current one."
-                )
-
-                diff_yaml = yaml.dump(
-                    config_differences,
-                    default_flow_style=False,
-                )
-
-                logger.info(
-                    f"Differences between existing and new configuration:\n{diff_yaml}"
-                )
-
-                logger.info(f"Removing existing dataset at {fp_zarr}")
-                shutil.rmtree(fp_zarr)
-
-            else:
-                logger.info(
-                    f"Skipping creation of writing of dataset to {fp_zarr} as the configuration is unchanged"
-                )
-                return
-
-        elif overwrite == "always":
-            logger.info(f"Removing existing dataset at {fp_zarr}")
-            shutil.rmtree(fp_zarr)
-
-        else:
-            raise NotImplementedError(
-                f"Unsupported overwrite option {overwrite}. Options are 'always', 'never', or 'on_config_change'"
-            )
-
-    ds = create_dataset(
-        config=config,
-        config_dir=Path(fp_config).resolve().parent,
-    )
-
-    logger.info("Writing dataset to zarr")
-
-    # use zstd compression since it has a good balance of speed and compression ratio
-    # https://engineering.fb.com/2016/08/31/core-infra/smaller-and-faster-data-compression-with-zstandard/
-    if Version(zarr.__version__) >= Version("3"):
-        compressor = BloscCodec(
-            cname="zstd",
-            clevel=3,
-            shuffle=BloscShuffle.bitshuffle,
-        )
-
-        encoding = {v: {"compressors": compressor} for v in ds.data_vars}
-
-    else:
-        compressor = Blosc(
-            cname="zstd",
-            clevel=1,
-            shuffle=Blosc.BITSHUFFLE,
-        )
-
-        encoding = {v: {"compressor": compressor} for v in ds.data_vars}
-
-    # default mode to "w-" so that an error is raised if the dataset already exists
-    ds.to_zarr(
-        fp_zarr,
-        consolidated=True,
-        mode="w-",
-        encoding=encoding,
-    )
-
-    logger.info(f"Wrote training-ready dataset to {fp_zarr}")
-    logger.info(ds)

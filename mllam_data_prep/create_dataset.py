@@ -43,12 +43,7 @@ else:
 # The `extra` field in the config that was added between v0.2.0 and v0.5.0 is optional, and
 # the `derived_variables` field in the config added in v0.6.0 is also optional, so we can
 # support v0.2.0, v0.5.0, and v0.6.0
-SUPPORTED_CONFIG_VERSIONS = [
-    "v0.2.0",
-    "v0.5.0",
-    "v0.6.0",
-    "v0.8.0",
-]
+SUPPORTED_CONFIG_VERSIONS = ["v0.2.0", "v0.5.0", "v0.6.0", "v0.8.0"]
 
 
 def _check_dataset_attributes(ds, expected_attributes, dataset_name):
@@ -150,7 +145,7 @@ def create_dataset(
         The dataset created from the input datasets with a variable for each output
         as defined in the config file.
     """
-    if config.schema_version not in SUPPORTED_CONFIG_VERSIONS:
+    if not config.schema_version in SUPPORTED_CONFIG_VERSIONS:
         raise ValueError(
             f"Unsupported schema version {config.schema_version}. Only schema versions "
             f" {', '.join(SUPPORTED_CONFIG_VERSIONS)} are supported by mllam-data-prep "
@@ -249,10 +244,7 @@ def create_dataset(
 
             elif isinstance(selected_variables, list):
                 for var_name in selected_variables:
-                    ds[var_name] = extract_variable(
-                        ds=ds_input,
-                        var_name=var_name,
-                    )
+                    ds[var_name] = extract_variable(ds=ds_input, var_name=var_name)
 
             else:
                 raise ValueError(
@@ -336,8 +328,7 @@ def create_dataset(
 
         dim_mapping = input_config.dim_mapping
         logger.info(
-            f"Mapping dimensions and variables for dataset {dataset_name} "
-            f"to {target_output_var}"
+            f"Mapping dimensions and variables for dataset {dataset_name} to {target_output_var}"
         )
 
         try:
@@ -579,12 +570,7 @@ def create_dataset(
         for split_name, split_config in splits.items():
             if split_config.compute_statistics is not None:
                 ds_split = ds.sel(
-                    {
-                        splitting.dim: slice(
-                            split_config.start,
-                            split_config.end,
-                        )
-                    }
+                    {splitting.dim: slice(split_config.start, split_config.end)}
                 )
 
                 logger.info(f"Computing statistics for split {split_name}")
@@ -611,10 +597,7 @@ def create_dataset(
         da_splits = xr.DataArray(
             split_vals,
             dims=["split_name", "split_part"],
-            coords={
-                "split_name": list(splits.keys()),
-                "split_part": ["start", "end"],
-            },
+            coords={"split_name": list(splits.keys()), "split_part": ["start", "end"]},
         )
 
         ds["splits"] = da_splits

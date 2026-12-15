@@ -140,14 +140,13 @@ def create_dataset(
     Parameters
     ----------
     config : Config
-        The configuration object defining the input datasets and how to map them
-        to the output dataset.
+        The configuration object defining the input datasets and how to map them to the output dataset.
 
     Returns
     -------
     xr.Dataset
-        The dataset created from the input datasets with a variable for each
-        output as defined in the configuration file.
+        The dataset created from the input datasets with a variable for each output
+        as defined in the config file.
     """
     if config.schema_version not in SUPPORTED_CONFIG_VERSIONS:
         raise ValueError(
@@ -662,25 +661,7 @@ def create_dataset_zarr(
     fp_zarr: Optional[Union[str, Path]] = None,
     overwrite: str = "always",
 ):
-    """
-    Create a dataset from the input datasets specified in the config file and
-    write it to a zarr dataset. The path to the zarr dataset is the same as the
-    config file (unless `fp_zarr` is provided), but with the extension changed
-    to '.zarr'.
-
-    Parameters
-    ----------
-    fp_config : Path
-        The path to the configuration file.
-    fp_zarr : Path, optional
-        The path to the zarr file. If not provided, the zarr file will be written
-        to the same directory as the config file with the extension changed to '.zarr'.
-    overwrite : str, optional
-        How to handle an existing dataset at the provided path. Options are:
-        - "always": Always delete the existing dataset (default)
-        - "never": Never delete the existing dataset
-        - "on_config_change": Only delete the existing dataset if the configuration has changed
-    """
+    
     config = Config.from_yaml_file(file=fp_config)
 
     if fp_zarr is None:

@@ -27,6 +27,7 @@ def validate_config(config_inputs):
     Returns
     -------
     """
+
     for input_dataset_name, input_dataset in config_inputs.items():
         if not input_dataset.variables and not input_dataset.derived_variables:
             raise InvalidConfigException(
@@ -45,10 +46,8 @@ def validate_config(config_inputs):
                 raise TypeError(
                     f"Expected an instance of list or dict, but got {type(input_dataset.variables)}."
                 )
-
             derived_variable_vars = input_dataset.derived_variables.keys()
             common_vars = list(set(variable_vars) & set(derived_variable_vars))
-
             if len(common_vars) > 0:
                 raise InvalidConfigException(
                     "Both `variables` and `derived_variables` include the following variables name(s):"

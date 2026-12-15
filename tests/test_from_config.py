@@ -193,11 +193,7 @@ def test_merging_static_and_surface_analysis():
 @pytest.mark.parametrize("source_data_contains_time_range", [True, False])
 @pytest.mark.parametrize(
     "time_stepsize",
-    [
-        testdata.DT_ANALYSIS,
-        testdata.DT_ANALYSIS * 2,
-        testdata.DT_ANALYSIS / 2,
-    ],
+    [testdata.DT_ANALYSIS, testdata.DT_ANALYSIS * 2, testdata.DT_ANALYSIS / 2],
 )
 def test_time_selection(source_data_contains_time_range, time_stepsize):
     """
@@ -438,7 +434,7 @@ def find_config_revision_examples():
 def test_config_revision_examples(fp_example):
     """
     Ensure that all the examples (which may be using different config schema
-    versions)in the `config_examples` directory are valid and up-to-date
+    versions)in the `config_examples` directory are valid
     """
     tmpdir = tempfile.TemporaryDirectory()
 

@@ -269,3 +269,21 @@ def test_crop_era5_with_generated_lam_domain():
         assert var in ds_cropped.data_vars
         for coord in ds_uncropped[var].coords:
             assert coord in ds_cropped[var].coords
+
+
+@pytest.mark.filterwarnings("error::RuntimeWarning")
+def test_shortest_distance_to_zero_length_arc():
+    points = np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0]])
+    endpoint = np.array([1.0, 0.0, 0.0])
+
+    distances = cropping.shortest_distance_to_arc(points, endpoint, endpoint)
+
+    np.testing.assert_allclose(distances, [0.0, np.pi / 2, np.pi])
+
+
+def test_shortest_distance_to_antipodal_arc_raises():
+    points = np.array([[0.0, 1.0, 0.0]])
+    start = np.array([1.0, 0.0, 0.0])
+
+    with pytest.raises(ValueError, match="antipodal"):
+        cropping.shortest_distance_to_arc(points, start, -start)

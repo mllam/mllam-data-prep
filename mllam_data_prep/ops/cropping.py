@@ -136,7 +136,20 @@ def shortest_distance_to_arc(
     """
     # Calculate normal vector to the plane of the great circle
     normal_vector = np.cross(arc_start_cartesian, arc_end_cartesian)
-    normal_vector = normal_vector / np.linalg.norm(normal_vector)  # Normalize
+    normal_length = np.linalg.norm(normal_vector)
+
+    # the cross product vanishes if the endpoints are coincident or antipodal,
+    # in which case they don't define a great circle
+    if np.isclose(normal_length, 0.0, rtol=0.0, atol=1e-12):
+        if np.dot(arc_start_cartesian, arc_end_cartesian) < 0:
+            raise ValueError(
+                "Arc endpoints are antipodal and so don't define a unique "
+                "great-circle arc."
+            )
+        # zero-length arc, so the distance is simply that to the endpoint
+        return np.arccos(np.clip(np.dot(point_cartesian, arc_start_cartesian), -1, 1))
+
+    normal_vector = normal_vector / normal_length    # Normalize
 
     # Project point onto the plane
     point_projection = (

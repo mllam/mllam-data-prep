@@ -61,7 +61,6 @@ def calc_stats(
         Dictionary with the operation names as keys and the calculated statistics as values
     """
     stats = {}
-
     # Compute the differenced dataset once, rather than mutating `ds` in the loop
     # (the old code did `ds = ds[...].diff(...)` inside the loop, which silently
     # applied the diff to every op processed afterwards too, regardless of whether

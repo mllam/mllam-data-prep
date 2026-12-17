@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [unreleased](https://github.com/mllam/mllam-data-prep/compare/v0.7.0...HEAD)
 
+### Added
+- add optional `transformation` key on `variables` and `derived_variables` entries in the `inputs` section, with `log1p` transformation support and auto-inferred inverse (`expm1`) recorded in output variable attributes; statistics (including `diff_` statistics) are computed on transformed values [\#122](https://github.com/mllam/mllam-data-prep/pull/122) @tyrobro
+- add `median`, `min`, `max`, `quantile_{q}` (e.g. `quantile_0.25`), and `iqr` as supported `compute_statistics.ops` [\122](https://github.com/mllam/mllam-data-prep/pull/122) @tyrobro
+
 ### Changed
 - consider full time information for derived calculation of TOA radiation [\#84](https://github.com/mllam/mllam-data-prep/pull/84) @observingClouds
 

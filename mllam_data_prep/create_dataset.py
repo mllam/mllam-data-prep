@@ -25,6 +25,11 @@ from .ops.cropping import crop_with_convex_hull
 from .ops.derive_variable import derive_variable
 from .ops.loading import load_input_dataset
 from .ops.mapping import map_dims_and_variables
+from .ops.missing_data import (
+    apply_missing_data_strategy,
+    calculate_missing_fraction,
+    validate_missing_data_threshold,
+)
 from .ops.selection import select_by_kwargs
 from .ops.statistics import calc_stats
 from .ops.subsetting import extract_variable
@@ -38,7 +43,7 @@ else:
 # The `extra` field in the config that was added between v0.2.0 and v0.5.0 is optional, and
 # the `derived_variables` field in the config added in v0.6.0 is also optional, so we can
 # support v0.2.0, v0.5.0, and v0.6.0
-SUPPORTED_CONFIG_VERSIONS = ["v0.2.0", "v0.5.0", "v0.6.0"]
+SUPPORTED_CONFIG_VERSIONS = ["v0.2.0", "v0.5.0", "v0.6.0", "v0.8.0"]
 
 
 def _check_dataset_attributes(ds, expected_attributes, dataset_name):
@@ -146,6 +151,15 @@ def create_dataset(
             f" {', '.join(SUPPORTED_CONFIG_VERSIONS)} are supported by mllam-data-prep "
             f"v{__version__}."
         )
+
+    if Version(config.schema_version) < Version("v0.8.0") and any(
+        input_config.missing_data is not None for input_config in config.inputs.values()
+    ):
+        raise ValueError(
+            "The `missing_data` field requires config schema version v0.8.0 or newer. "
+            "Please update the `schema_version` in your config."
+        )
+
     if config.schema_version == "v0.2.0" and config.extra:
         raise ValueError(
             "Config schema version v0.2.0 does not support the `extra` field. Please "
@@ -175,6 +189,23 @@ def create_dataset(
     chunking_config = config.output.chunking
 
     dataarrays_by_target = defaultdict(list)
+    missing_masks_by_target = defaultdict(list)
+
+    # Track retained sample coordinates for inputs using the drop strategy.
+    drop_samples_by_dim = defaultdict(list)
+
+    # Track the names of auxiliary mask variables so they can be
+    # excluded from split-statistics calculations.
+    missing_mask_variable_names = set()
+
+    # A mask is generated for every input contributing to a target
+    # whenever at least one input for that target requests one.
+    targets_with_missing_mask = {
+        input_config.target_output_variable
+        for input_config in config.inputs.values()
+        if input_config.missing_data is not None
+        and input_config.missing_data.create_mask
+    }
 
     for dataset_name, input_config in config.inputs.items():
         path = input_config.path
@@ -187,6 +218,7 @@ def create_dataset(
         output_dims = output_config.variables[target_output_var]
 
         logger.info(f"Loading dataset {dataset_name} from {path}")
+
         try:
             ds_input = load_input_dataset(fp=path)
         except Exception as ex:
@@ -201,6 +233,7 @@ def create_dataset(
 
         if selected_variables:
             logger.info(f"Extracting selected variables from dataset {dataset_name}")
+
             if isinstance(selected_variables, dict):
                 for var_name, coords_to_sample in selected_variables.items():
                     ds[var_name] = extract_variable(
@@ -208,9 +241,11 @@ def create_dataset(
                         var_name=var_name,
                         coords_to_sample=coords_to_sample,
                     )
+
             elif isinstance(selected_variables, list):
                 for var_name in selected_variables:
                     ds[var_name] = extract_variable(ds=ds_input, var_name=var_name)
+
             else:
                 raise ValueError(
                     "The `variables` argument should be a list or a dictionary"
@@ -218,6 +253,7 @@ def create_dataset(
 
         if derived_variables:
             logger.info(f"Deriving variables from {dataset_name}")
+
             for var_name, derived_variable in derived_variables.items():
                 ds[var_name] = derive_variable(
                     ds=ds_input,
@@ -226,6 +262,82 @@ def create_dataset(
                     target_dims=expected_input_var_dims,
                 )
 
+        # Handle missing values after selected and derived variables
+        # have been assembled, but before dimension and variable mapping.
+        missing_data_config = input_config.missing_data
+
+        drop_output_sample_dim = None
+
+        if missing_data_config is not None and missing_data_config.strategy == "drop":
+            sample_dim = missing_data_config.sample_dim
+
+            sample_dim_mappings = [
+                (output_dim, mapping)
+                for output_dim, mapping in input_config.dim_mapping.items()
+                if mapping.method == "rename" and mapping.dim == sample_dim
+            ]
+
+            if len(sample_dim_mappings) != 1:
+                raise InvalidConfigException(
+                    f"Input dataset '{dataset_name}': sample dimension "
+                    f"'{sample_dim}' must map to exactly one output dimension "
+                    "using the 'rename' method when strategy is 'drop'."
+                )
+
+            drop_output_sample_dim = sample_dim_mappings[0][0]
+
+        create_target_mask = target_output_var in targets_with_missing_mask
+
+        missing_mask = None
+
+        if missing_data_config is not None:
+            logger.info(
+                f"Handling missing values in dataset {dataset_name} "
+                f"using strategy '{missing_data_config.strategy}'"
+            )
+
+            if missing_data_config.max_nan_fraction is not None:
+                threshold_ds = ds
+
+                if output_coord_ranges is not None:
+                    threshold_coord_ranges = {}
+
+                    for output_dim, coord_range in output_coord_ranges.items():
+                        mapping = input_config.dim_mapping.get(output_dim)
+
+                        if mapping is not None and mapping.method == "rename":
+                            threshold_coord_ranges[str(mapping.dim)] = coord_range
+                        elif output_dim in threshold_ds.coords:
+                            threshold_coord_ranges[str(output_dim)] = coord_range
+
+                    if threshold_coord_ranges:
+                        threshold_ds = select_by_kwargs(
+                            threshold_ds,
+                            **threshold_coord_ranges,
+                        )
+
+                missing_fractions = calculate_missing_fraction(
+                    ds=threshold_ds,
+                    scope=missing_data_config.threshold_scope,
+                    sample_dim=missing_data_config.sample_dim,
+                )
+
+                validate_missing_data_threshold(
+                    fractions=missing_fractions,
+                    max_nan_fraction=missing_data_config.max_nan_fraction,
+                )
+
+            ds, missing_mask = apply_missing_data_strategy(
+                ds=ds,
+                strategy=missing_data_config.strategy,
+                fill_value=missing_data_config.fill_value,
+                sample_dim=missing_data_config.sample_dim,
+                interpolation_dim=missing_data_config.interpolation_dim,
+                create_mask=create_target_mask,
+            )
+
+        elif create_target_mask:
+            missing_mask = ds.isnull()
         _check_dataset_attributes(
             ds=ds,
             expected_attributes=expected_input_attributes,
@@ -233,34 +345,50 @@ def create_dataset(
         )
 
         dim_mapping = input_config.dim_mapping
-
-        # check that there is an entry for each arch dimension
-        # in the dim_mapping so that we know how to construct the
-        # final dataset
-        missing_dims = set(output_dims) - set(dim_mapping.keys())
-        if missing_dims:
-            raise ValueError(
-                f"Missing dimension mapping for {missing_dims}"
-                f" for input dataset {dataset_name}, please provide"
-                " a mapping for all output dimensions by"
-                " using the 'dim_mapping' key in the input dataset"
-            )
-
         logger.info(
             f"Mapping dimensions and variables for dataset {dataset_name} to {target_output_var}"
         )
+
+        mapped_input_dims = set()
+
+        for mapping in dim_mapping.values():
+            if mapping.method == "rename":
+                mapped_input_dims.add(mapping.dim)
+            elif mapping.dims is not None:
+                mapped_input_dims.update(mapping.dims)
+
+        unmapped_input_dims = {
+            dim for variable in ds.data_vars.values() for dim in variable.dims
+        } - mapped_input_dims
+
+        if unmapped_input_dims:
+            raise InvalidConfigException(
+                f"Input dataset '{dataset_name}' has dimensions "
+                f"{unmapped_input_dims} without a corresponding dimension mapping."
+            )
+
         try:
             da_target = map_dims_and_variables(
                 ds=ds,
                 dim_mapping=dim_mapping,
                 expected_input_var_dims=expected_input_var_dims,
             )
+
         except Exception as ex:
             raise Exception(
                 f"There was an issue stacking dimensions and variables to"
                 f" produce variable {target_output_var} from dataset {dataset_name}"
             ) from ex
+        mapped_dims = set(da_target.dims)
+        expected_mapped_dims = set(input_config.dim_mapping)
 
+        missing_input_dims = expected_mapped_dims - mapped_dims
+
+        if missing_input_dims:
+            raise InvalidConfigException(
+                f"Input dataset '{dataset_name}' is missing expected output "
+                f"dimensions {missing_input_dims} after mapping."
+            )
         da_target.attrs["source_dataset"] = dataset_name
 
         # only need to do selection for the coordinates that the input dataset actually has
@@ -273,11 +401,188 @@ def create_dataset(
             output_coord_ranges_tmp = {
                 k: w for k, w in output_coord_ranges.items() if k in output_dims
             }
+
             da_target = select_by_kwargs(da_target, **output_coord_ranges_tmp)
 
         dataarrays_by_target[target_output_var].append(da_target)
 
+        # Record retained output sample coordinates for this drop input.
+        if drop_output_sample_dim is not None:
+            if drop_output_sample_dim not in da_target.dims:
+                raise InvalidConfigException(
+                    f"Input dataset '{dataset_name}': mapped sample dimension "
+                    f"'{drop_output_sample_dim}' is not present in the output "
+                    "dataarray."
+                )
+
+            if drop_output_sample_dim not in da_target.coords:
+                raise InvalidConfigException(
+                    f"Input dataset '{dataset_name}': mapped sample dimension "
+                    f"'{drop_output_sample_dim}' must have coordinate values "
+                    "to use the 'drop' strategy with shared targets."
+                )
+
+            sample_index = da_target.get_index(drop_output_sample_dim)
+
+            if not sample_index.is_unique:
+                raise InvalidConfigException(
+                    f"Input dataset '{dataset_name}': sample coordinates along "
+                    f"dimension '{drop_output_sample_dim}' must be unique when "
+                    "using the 'drop' strategy."
+                )
+
+            drop_samples_by_dim[drop_output_sample_dim].append(
+                da_target[drop_output_sample_dim].values
+            )
+
+        # Map missing-data masks separately from model input variables.
+        if missing_mask is not None:
+            try:
+                da_missing_mask = map_dims_and_variables(
+                    ds=missing_mask,
+                    dim_mapping=dim_mapping,
+                    expected_input_var_dims=expected_input_var_dims,
+                )
+
+            except Exception as ex:
+                raise Exception(
+                    f"There was an issue mapping the missing-data mask "
+                    f"for target {target_output_var} from dataset "
+                    f"{dataset_name}"
+                ) from ex
+
+            da_missing_mask.attrs = {
+                **da_missing_mask.attrs,
+                "source_dataset": dataset_name,
+            }
+
+            if output_coord_ranges is not None:
+                da_missing_mask = select_by_kwargs(
+                    da_missing_mask,
+                    **output_coord_ranges_tmp,
+                )
+
+            missing_masks_by_target[target_output_var].append(da_missing_mask)
+
+    # Apply common sample selection to every target sharing a sample dimension.
+    for sample_dim, sample_selections in drop_samples_by_dim.items():
+        common_samples = sample_selections[0]
+
+        for retained_samples in sample_selections[1:]:
+            common_samples = common_samples[np.isin(common_samples, retained_samples)]
+
+        if len(common_samples) == 0:
+            raise InvalidConfigException(
+                f"Applying the 'drop' strategy to inputs contributing to "
+                f"targets sharing dimension '{sample_dim}' would leave no "
+                f"common samples."
+            )
+
+        # Align sample-dependent feature arrays across all targets.
+        # Static arrays remain unchanged.
+        for target, dataarrays in dataarrays_by_target.items():
+            for index, da in enumerate(dataarrays):
+                if sample_dim not in da.dims:
+                    continue
+
+                sample_index = da.get_index(sample_dim)
+
+                if not sample_index.is_unique:
+                    raise InvalidConfigException(
+                        f"Input contributing to target '{target}' has duplicate "
+                        f"sample coordinates along dimension '{sample_dim}'. "
+                        "Sample coordinates must be unique when using the 'drop' "
+                        "strategy with shared targets."
+                    )
+
+                missing_samples = common_samples[
+                    ~np.isin(common_samples, sample_index.values)
+                ]
+
+                if len(missing_samples) > 0:
+                    raise InvalidConfigException(
+                        f"Input contributing to target '{target}' is missing "
+                        f"sample coordinates required to align dimension "
+                        f"'{sample_dim}' after applying the 'drop' strategy. "
+                        f"Missing coordinates: {missing_samples.tolist()}."
+                    )
+
+                dataarrays_by_target[target][index] = da.sel(
+                    {sample_dim: common_samples}
+                )
+
+        # Align sample-dependent masks across all targets.
+        # Static masks remain unchanged.
+        for target, masks in missing_masks_by_target.items():
+            for index, da in enumerate(masks):
+                if sample_dim not in da.dims:
+                    continue
+
+                mask_sample_index = da.get_index(sample_dim)
+
+                if not mask_sample_index.is_unique:
+                    raise InvalidConfigException(
+                        f"Missing-data mask for target '{target}' has "
+                        f"duplicate sample coordinates along dimension "
+                        f"'{sample_dim}'."
+                    )
+
+                missing_mask_samples = common_samples[
+                    ~np.isin(common_samples, mask_sample_index.values)
+                ]
+
+                if len(missing_mask_samples) > 0:
+                    raise InvalidConfigException(
+                        f"Missing-data mask for target '{target}' is missing "
+                        f"sample coordinates required to align dimension "
+                        f"'{sample_dim}' after applying the 'drop' strategy. "
+                        f"Missing coordinates: "
+                        f"{missing_mask_samples.tolist()}."
+                    )
+
+                missing_masks_by_target[target][index] = da.sel(
+                    {sample_dim: common_samples}
+                )
+
+    # Check that the combined inputs provide all dimensions required
+    # by each output target.
+    for target, dataarrays in dataarrays_by_target.items():
+        mapped_dims = set().union(*(set(da.dims) for da in dataarrays))
+        required_dims = set(output_config.variables[target])
+        missing_dims = required_dims - mapped_dims
+
+        if missing_dims:
+            raise ValueError(
+                f"Missing dimension mapping for {missing_dims}"
+                f" for output target {target}, please provide"
+                " mappings for all output dimensions across its inputs"
+            )
+
+    # Merge all input datasets only after the input loop finishes.
     ds = _merge_dataarrays_by_target(dataarrays_by_target=dataarrays_by_target)
+
+    # Merge missing-data masks separately so they never enter the model
+    # feature stack. Ignore targets without generated masks.
+    non_empty_missing_masks = {
+        target: masks for target, masks in missing_masks_by_target.items() if masks
+    }
+
+    if non_empty_missing_masks:
+        ds_missing_masks = _merge_dataarrays_by_target(
+            dataarrays_by_target=non_empty_missing_masks
+        )
+
+        for target in non_empty_missing_masks:
+            mask_name = f"{target}_missing_mask"
+
+            if mask_name in ds.variables:
+                raise ValueError(
+                    f"Cannot create missing-data mask '{mask_name}' "
+                    "because that variable already exists in the output."
+                )
+
+            ds[mask_name] = ds_missing_masks[target].astype(bool)
+            missing_mask_variable_names.add(mask_name)
 
     # need to drop the encoding so that we can write to zarr with new chunksizes
     ds = ds.drop_encoding()
@@ -286,12 +591,14 @@ def create_dataset(
     # in the config
     logger.info(f"Chunking dataset with {chunking_config}")
     chunks = {dim: chunking_config.get(dim, int(ds[dim].count())) for dim in ds.dims}
+
     ds = chunk_dataset(ds, chunks)
 
     splitting = config.output.splitting
 
     if splitting is not None:
         splits = splitting.splits
+
         logger.info(
             f"Setting splitting information to define `{list(splits.keys())}` splits "
             f"along dimension `{splitting.dim}`"
@@ -302,12 +609,36 @@ def create_dataset(
                 ds_split = ds.sel(
                     {splitting.dim: slice(split_config.start, split_config.end)}
                 )
+
                 logger.info(f"Computing statistics for split {split_name}")
+
+                ds_split_for_statistics = ds_split.drop_vars(
+                    list(missing_mask_variable_names),
+                    errors="ignore",
+                )
+
+                # Exclude values that were originally missing from statistics,
+                # even when the missing-data strategy filled them.
+                for mask_name in missing_mask_variable_names:
+                    target = mask_name.removesuffix("_missing_mask")
+
+                    if mask_name in ds_split and target in ds_split_for_statistics:
+                        ds_split_for_statistics[target] = ds_split_for_statistics[
+                            target
+                        ].where(~ds_split[mask_name].astype(bool))
+
                 split_stats = calc_stats(
-                    ds=ds_split,
+                    ds=ds_split_for_statistics,
                     statistics_config=split_config.compute_statistics,
                     splitting_dim=splitting.dim,
                 )
+
+                split_stats = calc_stats(
+                    ds=ds_split_for_statistics,
+                    statistics_config=split_config.compute_statistics,
+                    splitting_dim=splitting.dim,
+                )
+
                 for op, op_dataarrays in split_stats.items():
                     for var_name, da in op_dataarrays.items():
                         ds[f"{var_name}__{split_name}__{op}"] = da
@@ -315,11 +646,13 @@ def create_dataset(
         # add a new variable which contains the start, stop for each split, the coords would then be the split names
         # and the data would be the start, stop values
         split_vals = np.array([[split.start, split.end] for split in splits.values()])
+
         da_splits = xr.DataArray(
             split_vals,
             dims=["split_name", "split_part"],
             coords={"split_name": list(splits.keys()), "split_part": ["start", "end"]},
         )
+
         ds["splits"] = da_splits
 
     # ensure any dimensions for which coordinate values aren't yet set that
@@ -339,11 +672,19 @@ def create_dataset(
             config=config_interior_domain,
             config_dir=interior_config_dir,
         )
+
         logger.info(
             f"Cropping dataset using convex hull "
             f"({'including' if domain_cropping.include_interior_points else 'excluding'} interior points "
             f"and including margin of {domain_cropping.margin_width_degrees} degrees) "
             f"of {config.output.domain_cropping.interior_dataset_config_path} dataset "
+        )
+
+        ds = crop_with_convex_hull(
+            ds=ds,
+            ds_reference=ds_interior_domain,
+            margin_thickness=domain_cropping.margin_width_degrees,
+            include_interior_points=domain_cropping.include_interior_points,
         )
         ds = crop_with_convex_hull(
             ds=ds,
@@ -351,6 +692,10 @@ def create_dataset(
             margin_thickness=domain_cropping.margin_width_degrees,
             include_interior_points=domain_cropping.include_interior_points,
         )
+
+        for mask_name in missing_mask_variable_names:
+            if mask_name in ds:
+                ds[mask_name] = ds[mask_name].fillna(False).astype(bool)
 
     ds.attrs = {}
     ds.attrs["schema_version"] = config.schema_version

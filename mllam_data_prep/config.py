@@ -1,3 +1,4 @@
+import math
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Union
 
@@ -54,6 +55,125 @@ def validate_config(config_inputs):
                     " are no overlapping variable names between `variables` and `derived_variables`,"
                     f" either by renaming or removing '{', '.join(common_vars)}' from one of them."
                 )
+
+        # Validate missing-data configuration.
+        missing_data = input_dataset.missing_data
+        if missing_data is None:
+            continue
+
+        # Validate the maximum allowed missing-value fraction.
+        if missing_data.max_nan_fraction is not None:
+            fraction = missing_data.max_nan_fraction
+
+            if isinstance(fraction, bool) or not isinstance(fraction, (int, float)):
+                raise InvalidConfigException(
+                    f"Input dataset '{input_dataset_name}': "
+                    "`max_nan_fraction` must be a number between 0.0 and 1.0."
+                )
+
+            try:
+                is_valid_fraction = math.isfinite(fraction) and 0.0 <= fraction <= 1.0
+            except OverflowError:
+                is_valid_fraction = False
+
+            if not is_valid_fraction:
+                raise InvalidConfigException(
+                    f"Input dataset '{input_dataset_name}': "
+                    "`max_nan_fraction` must be between 0.0 and 1.0."
+                )
+
+        # Validate threshold scope.
+        valid_scopes = {"global", "per_variable", "per_sample"}
+
+        if (
+            not isinstance(missing_data.threshold_scope, str)
+            or missing_data.threshold_scope not in valid_scopes
+        ):
+            raise InvalidConfigException(
+                f"Input dataset '{input_dataset_name}': "
+                f"Invalid threshold_scope '{missing_data.threshold_scope}'. "
+                f"Expected one of {sorted(valid_scopes)}."
+            )
+
+        # Validate missing-data strategy.
+        valid_strategies = {"error", "fill_value", "interpolate", "drop"}
+
+        if (
+            not isinstance(missing_data.strategy, str)
+            or missing_data.strategy not in valid_strategies
+        ):
+            raise InvalidConfigException(
+                f"Input dataset '{input_dataset_name}': "
+                f"Invalid strategy '{missing_data.strategy}'. "
+                f"Expected one of {sorted(valid_strategies)}."
+            )
+
+        # Validate mask configuration.
+        if not isinstance(missing_data.create_mask, bool):
+            raise InvalidConfigException(
+                f"Input dataset '{input_dataset_name}': "
+                "`create_mask` must be a boolean."
+            )
+
+        # Validate fill-value strategy.
+        if missing_data.strategy == "fill_value":
+            fill_value = missing_data.fill_value
+
+            if fill_value is None:
+                raise InvalidConfigException(
+                    f"Input dataset '{input_dataset_name}': "
+                    "`fill_value` must be provided when strategy is 'fill_value'."
+                )
+
+            if isinstance(fill_value, bool) or not isinstance(fill_value, (int, float)):
+                raise InvalidConfigException(
+                    f"Input dataset '{input_dataset_name}': "
+                    "`fill_value` must be a finite number."
+                )
+
+            try:
+                is_finite = math.isfinite(fill_value)
+            except OverflowError:
+                is_finite = False
+
+            if not is_finite:
+                raise InvalidConfigException(
+                    f"Input dataset '{input_dataset_name}': "
+                    "`fill_value` must be a finite number."
+                )
+
+        # Validate sample dimension for drop strategy.
+        if missing_data.strategy == "drop" and (
+            not isinstance(missing_data.sample_dim, str)
+            or not missing_data.sample_dim.strip()
+        ):
+            raise InvalidConfigException(
+                f"Input dataset '{input_dataset_name}': "
+                "`sample_dim` must be a non-empty dimension name "
+                "when strategy is 'drop'."
+            )
+
+        # Validate sample dimension for per-sample threshold scope.
+        if missing_data.threshold_scope == "per_sample" and (
+            not isinstance(missing_data.sample_dim, str)
+            or not missing_data.sample_dim.strip()
+        ):
+            raise InvalidConfigException(
+                f"Input dataset '{input_dataset_name}': "
+                "`sample_dim` must be a non-empty dimension name "
+                "for the 'per_sample' threshold scope."
+            )
+
+        # Validate interpolation dimension.
+        if missing_data.strategy == "interpolate" and (
+            not isinstance(missing_data.interpolation_dim, str)
+            or not missing_data.interpolation_dim.strip()
+        ):
+            raise InvalidConfigException(
+                f"Input dataset '{input_dataset_name}': "
+                "`interpolation_dim` must be a non-empty dimension name "
+                "when strategy is 'interpolate'."
+            )
 
 
 @dataclass
@@ -185,6 +305,17 @@ class DimMapping:
 
 
 @dataclass
+class MissingData:
+    max_nan_fraction: Optional[float] = None
+    threshold_scope: str = "per_variable"
+    strategy: str = "error"
+    fill_value: Optional[float] = None
+    sample_dim: Optional[str] = None
+    interpolation_dim: Optional[str] = None
+    create_mask: bool = False
+
+
+@dataclass
 class InputDataset:
     """
     Definition of a single input dataset which will be mapped to one the
@@ -239,6 +370,7 @@ class InputDataset:
     derived_variables: Optional[Dict[str, DerivedVariable]] = None
     attributes: Optional[Dict[str, Any]] = field(default_factory=dict)
     coord_ranges: Optional[Dict[str, Range]] = None
+    missing_data: Optional[MissingData] = None
 
 
 @dataclass

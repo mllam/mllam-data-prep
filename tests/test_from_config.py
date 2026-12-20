@@ -1,5 +1,6 @@
 import shutil
 import tempfile
+from io import StringIO
 from pathlib import Path
 
 import isodate
@@ -17,6 +18,67 @@ def _find_example_config_files():
 
 
 EXAMPLE_YAML_FILES = _find_example_config_files()
+
+
+def test_missing_data_rejected_with_old_schema():
+    config_dict = {
+        "schema_version": "v0.6.0",
+        "dataset_version": "v0.1.0",
+        "output": {
+            "variables": {
+                "state": ["time", "temperature"],
+            },
+        },
+        "inputs": {
+            "test": {
+                "path": "unused",
+                "dims": ["time"],
+                "variables": ["temperature"],
+                "dim_mapping": {},
+                "target_output_variable": "state",
+                "missing_data": {"strategy": "error"},
+            }
+        },
+    }
+
+    config = mdp.Config.from_yaml(StringIO(yaml.safe_dump(config_dict)))
+
+    with pytest.raises(
+        ValueError,
+        match="requires config schema version v0.8.0 or newer",
+    ):
+        mdp.create_dataset(config)
+
+
+def test_missing_data_accepted_with_v08_schema():
+    config_dict = {
+        "schema_version": "v0.8.0",
+        "dataset_version": "v0.1.0",
+        "output": {
+            "variables": {
+                "state": ["time", "temperature"],
+            },
+        },
+        "inputs": {
+            "test": {
+                "path": "unused",
+                "dims": ["time"],
+                "variables": ["temperature"],
+                "dim_mapping": {},
+                "target_output_variable": "state",
+                "missing_data": {"strategy": "error"},
+            }
+        },
+    }
+
+    config = mdp.Config.from_yaml(StringIO(yaml.safe_dump(config_dict)))
+
+    # The schema check passes; execution reaches input loading.
+    with pytest.raises(
+        Exception,
+        match="Error loading dataset test from unused",
+    ):
+        mdp.create_dataset(config)
 
 
 @pytest.mark.parametrize("example_name", EXAMPLE_YAML_FILES.keys())

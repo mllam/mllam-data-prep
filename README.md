@@ -399,6 +399,27 @@ The `inputs` section defines the source datasets to extract data from. Each sour
         `start`: start value of the variable
         `end`: end value of the variable
 
+#### Missing Data Handling
+
+Missing values (NaNs) can be handled declaratively using the optional `missing_data` attribute, configured separately for each input dataset. This requires `schema_version: v0.8.0` or newer.
+
+```yaml
+missing_data:
+  strategy: fill_value          # error (default) | fill_value | interpolate | drop
+  fill_value: 0.0               # for fill_value
+  interpolation_dim: time       # for interpolate
+  sample_dim: time              # for drop and per_sample
+  max_nan_fraction: 0.05        # optional; raise if exceeded
+  threshold_scope: per_variable # per_variable (default) | global | per_sample
+  create_mask: true             # creates a boolean {target}_missing_mask
+
+- `error`: raises an error when missing values are present.
+- `fill_value`: replaces missing values with the configured value.
+- `interpolate`: performs linear interpolation along `interpolation_dim`.
+- `drop`: removes samples containing missing values along `sample_dim`. Inputs sharing a target are kept aligned.
+- `threshold_scope` controls how the missing-value fraction is calculated: across the entire dataset (`global`), independently per variable (`per_variable`), or per sample (`per_sample`).
+- `create_mask` creates a boolean `{target_output_variable}_missing_mask`, where `True` identifies originally missing values. Masks are excluded from feature stacking and split statistics.
+
 #### Derived Variables
 Variables that are not part of the source dataset but can be derived from variables in the source dataset can also be included. They should be defined in their own section, called `derived_variables` as illustrated in the example config above and in the example config file [example.danra.yaml](example.danra.yaml).
 

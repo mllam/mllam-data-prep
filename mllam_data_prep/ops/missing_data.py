@@ -263,7 +263,9 @@ def apply_missing_data_strategy(
         for name, variable in ds.data_vars.items():
             if interpolation_dim in variable.dims:
                 try:
-                    processed[name] = variable.interpolate_na(
+                    processed[name] = variable.chunk(
+                        {interpolation_dim: -1}
+                    ).interpolate_na(
                         dim=interpolation_dim,
                         method="linear",
                     )

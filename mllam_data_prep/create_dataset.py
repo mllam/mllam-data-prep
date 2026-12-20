@@ -192,7 +192,7 @@ def create_dataset(
     missing_masks_by_target = defaultdict(list)
 
     # Track retained sample coordinates for inputs using the drop strategy.
-    drop_samples_by_target = defaultdict(list)
+    drop_samples_by_dim = defaultdict(list)
 
     # Track the names of auxiliary mask variables so they can be
     # excluded from split-statistics calculations.
@@ -297,8 +297,27 @@ def create_dataset(
             )
 
             if missing_data_config.max_nan_fraction is not None:
+                threshold_ds = ds
+
+                if output_coord_ranges is not None:
+                    threshold_coord_ranges = {}
+
+                    for output_dim, coord_range in output_coord_ranges.items():
+                        mapping = input_config.dim_mapping.get(output_dim)
+
+                        if mapping is not None and mapping.method == "rename":
+                            threshold_coord_ranges[mapping.dim] = coord_range
+                        elif output_dim in threshold_ds.coords:
+                            threshold_coord_ranges[output_dim] = coord_range
+
+                    if threshold_coord_ranges:
+                        threshold_ds = select_by_kwargs(
+                            threshold_ds,
+                            **threshold_coord_ranges,
+                        )
+
                 missing_fractions = calculate_missing_fraction(
-                    ds=ds,
+                    ds=threshold_ds,
                     scope=missing_data_config.threshold_scope,
                     sample_dim=missing_data_config.sample_dim,
                 )
@@ -319,7 +338,6 @@ def create_dataset(
 
         elif create_target_mask:
             missing_mask = ds.isnull()
-
         _check_dataset_attributes(
             ds=ds,
             expected_attributes=expected_input_attributes,
@@ -330,6 +348,25 @@ def create_dataset(
         logger.info(
             f"Mapping dimensions and variables for dataset {dataset_name} to {target_output_var}"
         )
+
+        mapped_input_dims = set()
+
+        for mapping in dim_mapping.values():
+            if mapping.method == "rename":
+                mapped_input_dims.add(mapping.dim)
+            elif mapping.dims is not None:
+                mapped_input_dims.update(mapping.dims)
+
+        unmapped_input_dims = (
+            {dim for variable in ds.data_vars.values() for dim in variable.dims}
+            - mapped_input_dims
+        )
+
+        if unmapped_input_dims:
+            raise InvalidConfigException(
+                f"Input dataset '{dataset_name}' has dimensions "
+                f"{unmapped_input_dims} without a corresponding dimension mapping."
+            )
 
         try:
             da_target = map_dims_and_variables(
@@ -343,7 +380,16 @@ def create_dataset(
                 f"There was an issue stacking dimensions and variables to"
                 f" produce variable {target_output_var} from dataset {dataset_name}"
             ) from ex
+        mapped_dims = set(da_target.dims)
+        expected_mapped_dims = set(input_config.dim_mapping)
 
+        missing_input_dims = expected_mapped_dims - mapped_dims
+
+        if missing_input_dims:
+            raise InvalidConfigException(
+                f"Input dataset '{dataset_name}' is missing expected output "
+                f"dimensions {missing_input_dims} after mapping."
+            )
         da_target.attrs["source_dataset"] = dataset_name
 
         # only need to do selection for the coordinates that the input dataset actually has
@@ -386,11 +432,8 @@ def create_dataset(
                     "using the 'drop' strategy."
                 )
 
-            drop_samples_by_target[target_output_var].append(
-                (
-                    drop_output_sample_dim,
-                    da_target[drop_output_sample_dim].values,
-                )
+            drop_samples_by_dim[drop_output_sample_dim].append(
+                da_target[drop_output_sample_dim].values
             )
 
         # Map missing-data masks separately from model input variables.
@@ -422,62 +465,59 @@ def create_dataset(
 
             missing_masks_by_target[target_output_var].append(da_missing_mask)
 
-    # Apply common sample selection to every input contributing to a target
-    # whenever one or more inputs use the drop strategy.
-    for target, sample_selections in drop_samples_by_target.items():
-        sample_dims = {dim for dim, _ in sample_selections}
+    # Apply common sample selection to every target sharing a sample dimension.
+    for sample_dim, sample_selections in drop_samples_by_dim.items():
+        common_samples = sample_selections[0]
 
-        if len(sample_dims) != 1:
-            raise InvalidConfigException(
-                f"Inputs contributing to target '{target}' use different "
-                f"output sample dimensions: {sample_dims}."
-            )
-
-        sample_dim = sample_selections[0][0]
-        common_samples = sample_selections[0][1]
-
-        for _, retained_samples in sample_selections[1:]:
-            common_samples = common_samples[np.isin(common_samples, retained_samples)]
+        for retained_samples in sample_selections[1:]:
+            common_samples = common_samples[
+                np.isin(common_samples, retained_samples)
+            ]
 
         if len(common_samples) == 0:
             raise InvalidConfigException(
                 f"Applying the 'drop' strategy to inputs contributing to "
-                f"target '{target}' would leave no common samples along "
-                f"dimension '{sample_dim}'."
+                f"targets sharing dimension '{sample_dim}' would leave no "
+                f"common samples."
             )
 
-        # Align sample-dependent feature arrays. Static arrays remain unchanged.
-        for index, da in enumerate(dataarrays_by_target[target]):
-            if sample_dim not in da.dims:
-                continue
+        # Align sample-dependent feature arrays across all targets.
+        # Static arrays remain unchanged.
+        for target, dataarrays in dataarrays_by_target.items():
+            for index, da in enumerate(dataarrays):
+                if sample_dim not in da.dims:
+                    continue
 
-            sample_index = da.get_index(sample_dim)
+                sample_index = da.get_index(sample_dim)
 
-            if not sample_index.is_unique:
-                raise InvalidConfigException(
-                    f"Input contributing to target '{target}' has duplicate "
-                    f"sample coordinates along dimension '{sample_dim}'. "
-                    "Sample coordinates must be unique when using the 'drop' "
-                    "strategy with shared targets."
+                if not sample_index.is_unique:
+                    raise InvalidConfigException(
+                        f"Input contributing to target '{target}' has duplicate "
+                        f"sample coordinates along dimension '{sample_dim}'. "
+                        "Sample coordinates must be unique when using the 'drop' "
+                        "strategy with shared targets."
+                    )
+
+                missing_samples = common_samples[
+                    ~np.isin(common_samples, sample_index.values)
+                ]
+
+                if len(missing_samples) > 0:
+                    raise InvalidConfigException(
+                        f"Input contributing to target '{target}' is missing "
+                        f"sample coordinates required to align dimension "
+                        f"'{sample_dim}' after applying the 'drop' strategy. "
+                        f"Missing coordinates: {missing_samples.tolist()}."
+                    )
+
+                dataarrays_by_target[target][index] = da.sel(
+                    {sample_dim: common_samples}
                 )
 
-            missing_samples = common_samples[
-                ~np.isin(common_samples, sample_index.values)
-            ]
-
-            if len(missing_samples) > 0:
-                raise InvalidConfigException(
-                    f"Input contributing to target '{target}' is missing "
-                    f"sample coordinates required to align dimension "
-                    f"'{sample_dim}' after applying the 'drop' strategy. "
-                    f"Missing coordinates: {missing_samples.tolist()}."
-                )
-
-            dataarrays_by_target[target][index] = da.sel({sample_dim: common_samples})
-
-        # Align sample-dependent masks. Static masks remain unchanged.
-        if target in missing_masks_by_target:
-            for index, da in enumerate(missing_masks_by_target[target]):
+        # Align sample-dependent masks across all targets.
+        # Static masks remain unchanged.
+        for target, masks in missing_masks_by_target.items():
+            for index, da in enumerate(masks):
                 if sample_dim not in da.dims:
                     continue
 
@@ -506,6 +546,8 @@ def create_dataset(
                 missing_masks_by_target[target][index] = da.sel(
                     {sample_dim: common_samples}
                 )
+
+
     # Check that the combined inputs provide all dimensions required
     # by each output target.
     for target, dataarrays in dataarrays_by_target.items():
@@ -579,6 +621,27 @@ def create_dataset(
                     errors="ignore",
                 )
 
+                # Exclude values that were originally missing from statistics,
+                # even when the missing-data strategy filled them.
+                for mask_name in missing_mask_variable_names:
+                    target = mask_name.removesuffix("_missing_mask")
+
+                    if (
+                        mask_name in ds_split
+                        and target in ds_split_for_statistics
+                    ):
+                        ds_split_for_statistics[target] = (
+                            ds_split_for_statistics[target].where(
+                                ~ds_split[mask_name].astype(bool)
+                            )
+                        )
+
+                split_stats = calc_stats(
+                    ds=ds_split_for_statistics,
+                    statistics_config=split_config.compute_statistics,
+                    splitting_dim=splitting.dim,
+                )
+
                 split_stats = calc_stats(
                     ds=ds_split_for_statistics,
                     statistics_config=split_config.compute_statistics,
@@ -632,6 +695,16 @@ def create_dataset(
             margin_thickness=domain_cropping.margin_width_degrees,
             include_interior_points=domain_cropping.include_interior_points,
         )
+        ds = crop_with_convex_hull(
+            ds=ds,
+            ds_reference=ds_interior_domain,
+            margin_thickness=domain_cropping.margin_width_degrees,
+            include_interior_points=domain_cropping.include_interior_points,
+        )
+
+        for mask_name in missing_mask_variable_names:
+            if mask_name in ds:
+                ds[mask_name] = ds[mask_name].fillna(False).astype(bool)
 
     ds.attrs = {}
     ds.attrs["schema_version"] = config.schema_version

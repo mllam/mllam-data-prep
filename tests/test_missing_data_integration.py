@@ -1,5 +1,6 @@
 import tempfile
 from pathlib import Path
+import copy
 
 import numpy as np
 import pytest
@@ -16,7 +17,7 @@ def _set_missing_data_schema_version(config):
     return config
 
 
-def create_config_with_missing_value():
+def create_config_with_missing_value(add_latlon=False):
     """Create a test config and introduce one missing input value."""
     tmpdir = tempfile.TemporaryDirectory()
 
@@ -26,6 +27,7 @@ def create_config_with_missing_value():
         data_categories=["state"],
         nx=2,
         ny=2,
+        add_latlon=add_latlon,
     )
     config = _set_missing_data_schema_version(config)
     input_config = next(iter(config.inputs.values()))
@@ -97,6 +99,31 @@ def test_fill_value_and_missing_mask_in_dataset_pipeline():
         assert "state_missing_mask__train__mean" not in ds_output
         assert "state_missing_mask__train__std" not in ds_output
 
+        # Statistics must exclude values that were originally missing,
+        # even though those values were filled in the model dataset.
+        train_state = ds_output["state"].sel(
+            time=slice("1990-09-03T00:00", "1990-09-09T00:00")
+        )
+        train_mask = ds_output["state_missing_mask"].sel(
+            time=slice("1990-09-03T00:00", "1990-09-09T00:00")
+        )
+
+        expected_mean = train_state.where(~train_mask).mean(
+            dim=["time", "grid_index"]
+        )
+        expected_std = train_state.where(~train_mask).std(
+            dim=["time", "grid_index"]
+        )
+
+        xr.testing.assert_allclose(
+            ds_output["state__train__mean"],
+            expected_mean,
+        )
+        xr.testing.assert_allclose(
+            ds_output["state__train__std"],
+            expected_std,
+        )
+
     finally:
         tmpdir.cleanup()
 
@@ -121,6 +148,27 @@ def test_drop_strategy_in_dataset_pipeline():
     finally:
         tmpdir.cleanup()
 
+def test_missing_dimension_mapping_is_checked_per_input():
+    """Test that one input cannot omit a required mapping hidden by another."""
+    tmpdir, config, input_config = create_config_with_missing_value()
+
+    try:
+        # Add a second input contributing to the same output target.
+        invalid_input = copy.deepcopy(input_config)
+        invalid_input.dim_mapping.pop("time")
+
+        config.inputs["invalid_time_mapping"] = invalid_input
+
+        # The valid input still provides the output time dimension.
+        # The invalid input must nevertheless be rejected individually.
+        with pytest.raises(
+            mdp.config.InvalidConfigException,
+            match="without a corresponding dimension mapping",
+        ):
+            mdp.create_dataset(config=config)
+
+    finally:
+        tmpdir.cleanup()
 
 def test_interpolate_strategy_in_dataset_pipeline():
     """Test interpolation of an interior missing value along analysis_time."""
@@ -225,6 +273,74 @@ def test_missing_mask_survives_zarr_round_trip():
     finally:
         tmpdir.cleanup()
 
+def test_missing_mask_remains_boolean_after_domain_cropping():
+    """Test that domain cropping preserves Boolean missing-data masks."""
+    tmpdir = tempfile.TemporaryDirectory()
+
+    try:
+        # Create a 3x3 input grid with geographic coordinates.
+        config = testdata.create_input_datasets_and_config(
+            identifier="cropping_input",
+            tmpdir=tmpdir,
+            data_categories=["state"],
+            nx=3,
+            ny=3,
+            add_latlon=True,
+        )
+        config = _set_missing_data_schema_version(config)
+        input_config = next(iter(config.inputs.values()))
+
+        # Put one missing value at the center grid point.
+        with xr.open_zarr(input_config.path) as input_ds:
+            ds_input = input_ds.load()
+
+        ds_input["pres_seasurface"].values[0, 0, 0] = 0.0
+        ds_input["pres_seasurface"].values[0, 1, 1] = np.nan
+        ds_input.to_zarr(input_config.path, mode="w")
+
+        input_config.missing_data = mdp.config.MissingData(
+            strategy="fill_value",
+            fill_value=-999.0,
+            create_mask=True,
+        )
+
+        # Create a smaller reference domain around the center point.
+        reference_config = testdata.create_input_datasets_and_config(
+            identifier="cropping_reference",
+            tmpdir=tmpdir,
+            data_categories=["state"],
+            xlim=[0.25, 0.75],
+            ylim=[0.25, 0.75],
+            nx=2,
+            ny=2,
+            add_latlon=True,
+        )
+
+        reference_config_path = Path(tmpdir.name) / "reference_config.yaml"
+        reference_config.to_yaml_file(reference_config_path)
+
+        config.output.domain_cropping = mdp.config.ConvexHullCropping(
+            margin_width_degrees=0.0,
+            interior_dataset_config_path=reference_config_path.as_posix(),
+            include_interior_points=True,
+        )
+
+        ds_output = mdp.create_dataset(config=config)
+
+        # Cropping must actually remove input grid points.
+        assert ds_output.sizes["grid_index"] < 9
+
+        # The missing-data mask must remain Boolean after cropping.
+        mask = ds_output["state_missing_mask"]
+
+        assert mask.dtype == bool
+        assert not bool(mask.isnull().any().compute().item())
+
+        # The original missing center point must still be represented.
+        assert bool(mask.any().compute().item())
+
+    finally:
+        tmpdir.cleanup()
 
 def test_missing_mask_covers_all_inputs_sharing_target():
     """Test that a target mask includes every input contributing to that target."""
@@ -276,6 +392,7 @@ def test_missing_mask_covers_all_inputs_sharing_target():
 
         # Combine both inputs into one configuration.
         state_config.inputs.update(forcing_config.inputs)
+        state_config.output.variables.update(forcing_config.output.variables)
         state_config = _set_missing_data_schema_version(state_config)
 
         ds_output = mdp.create_dataset(config=state_config)
@@ -498,6 +615,132 @@ def test_drop_strategy_rejects_missing_shared_target_sample_coordinates():
             match="missing sample coordinates required to align",
         ):
             mdp.create_dataset(config=state_config)
+
+    finally:
+        tmpdir.cleanup()
+
+
+def test_drop_strategy_aligns_separate_output_targets():
+    """Test that dropping samples aligns separate targets sharing a time dimension."""
+    tmpdir = tempfile.TemporaryDirectory()
+
+    try:
+        state_config = testdata.create_input_datasets_and_config(
+            identifier="separate_drop_state",
+            tmpdir=tmpdir,
+            data_categories=["state"],
+            nx=2,
+            ny=2,
+        )
+
+        forcing_config = testdata.create_input_datasets_and_config(
+            identifier="separate_drop_forcing",
+            tmpdir=tmpdir,
+            data_categories=["forcing"],
+            nx=2,
+            ny=2,
+        )
+
+        state_input = next(iter(state_config.inputs.values()))
+        forcing_input = next(iter(forcing_config.inputs.values()))
+
+        # Record expected retained samples and introduce a missing state value.
+        with xr.open_zarr(state_input.path) as input_ds:
+            ds_input = input_ds.load()
+
+        expected_times = ds_input["analysis_time"].values[1:].copy()
+        ds_input["pres_seasurface"].values[0, 0, 0] = np.nan
+        ds_input.to_zarr(state_input.path, mode="w")
+
+        # Only state uses the drop strategy.
+        state_input.missing_data = mdp.config.MissingData(
+            strategy="drop",
+            sample_dim="analysis_time",
+        )
+
+        # Keep state and forcing as separate output targets.
+        state_config.inputs.update(forcing_config.inputs)
+        state_config.output.variables.update(forcing_config.output.variables)
+        state_config = _set_missing_data_schema_version(state_config)
+
+        ds_output = mdp.create_dataset(config=state_config)
+
+        # Both targets must retain exactly the same time coordinates.
+        np.testing.assert_array_equal(
+            ds_output["state"]["time"].values,
+            expected_times,
+        )
+        np.testing.assert_array_equal(
+            ds_output["forcing"]["time"].values,
+            expected_times,
+        )
+
+        assert not bool(ds_output["state"].isnull().any().compute().item())
+
+    finally:
+        tmpdir.cleanup()
+
+def test_drop_strategy_respects_output_coord_ranges():
+    """Test that drop uses samples remaining after output coordinate selection."""
+    tmpdir, config, input_config = create_config_with_missing_value()
+
+    try:
+        config.output.coord_ranges = {
+            "time": mdp.config.Range(
+                start="2000-01-01T06:00:00",
+                end="2000-01-02T00:00:00",
+            )
+        }
+
+        input_config.missing_data = mdp.config.MissingData(
+            strategy="drop",
+            sample_dim="analysis_time",
+        )
+
+        ds_output = mdp.create_dataset(config=config)
+
+        expected_times = np.array(
+            [
+                "2000-01-01T06:00:00",
+                "2000-01-01T12:00:00",
+                "2000-01-01T18:00:00",
+                "2000-01-02T00:00:00",
+            ],
+            dtype="datetime64[ns]",
+        )
+
+        np.testing.assert_array_equal(
+            ds_output["time"].values,
+            expected_times,
+        )
+
+    finally:
+        tmpdir.cleanup()
+
+
+def test_missing_data_threshold_respects_output_coord_ranges():
+    """NaNs outside the selected output range should not exceed the threshold."""
+    tmpdir, config, input_config = create_config_with_missing_value()
+
+    try:
+        # The NaN is at the first time coordinate, which is excluded.
+        config.output.coord_ranges = {
+            "time": mdp.config.Range(
+                start="2000-01-01T06:00:00",
+                end="2000-01-02T00:00:00",
+            )
+        }
+
+        input_config.missing_data = mdp.config.MissingData(
+            strategy="fill_value",
+            fill_value=0.0,
+            max_nan_fraction=0.0,
+            threshold_scope="global",
+        )
+
+        ds_output = mdp.create_dataset(config=config)
+
+        assert ds_output.sizes["time"] == 4
 
     finally:
         tmpdir.cleanup()

@@ -306,9 +306,9 @@ def create_dataset(
                         mapping = input_config.dim_mapping.get(output_dim)
 
                         if mapping is not None and mapping.method == "rename":
-                            threshold_coord_ranges[mapping.dim] = coord_range
+                            threshold_coord_ranges[str(mapping.dim)] = coord_range
                         elif output_dim in threshold_ds.coords:
-                            threshold_coord_ranges[output_dim] = coord_range
+                            threshold_coord_ranges[str(output_dim)] = coord_range
 
                     if threshold_coord_ranges:
                         threshold_ds = select_by_kwargs(
@@ -357,10 +357,9 @@ def create_dataset(
             elif mapping.dims is not None:
                 mapped_input_dims.update(mapping.dims)
 
-        unmapped_input_dims = (
-            {dim for variable in ds.data_vars.values() for dim in variable.dims}
-            - mapped_input_dims
-        )
+        unmapped_input_dims = {
+            dim for variable in ds.data_vars.values() for dim in variable.dims
+        } - mapped_input_dims
 
         if unmapped_input_dims:
             raise InvalidConfigException(
@@ -470,9 +469,7 @@ def create_dataset(
         common_samples = sample_selections[0]
 
         for retained_samples in sample_selections[1:]:
-            common_samples = common_samples[
-                np.isin(common_samples, retained_samples)
-            ]
+            common_samples = common_samples[np.isin(common_samples, retained_samples)]
 
         if len(common_samples) == 0:
             raise InvalidConfigException(
@@ -546,7 +543,6 @@ def create_dataset(
                 missing_masks_by_target[target][index] = da.sel(
                     {sample_dim: common_samples}
                 )
-
 
     # Check that the combined inputs provide all dimensions required
     # by each output target.
@@ -626,15 +622,10 @@ def create_dataset(
                 for mask_name in missing_mask_variable_names:
                     target = mask_name.removesuffix("_missing_mask")
 
-                    if (
-                        mask_name in ds_split
-                        and target in ds_split_for_statistics
-                    ):
-                        ds_split_for_statistics[target] = (
-                            ds_split_for_statistics[target].where(
-                                ~ds_split[mask_name].astype(bool)
-                            )
-                        )
+                    if mask_name in ds_split and target in ds_split_for_statistics:
+                        ds_split_for_statistics[target] = ds_split_for_statistics[
+                            target
+                        ].where(~ds_split[mask_name].astype(bool))
 
                 split_stats = calc_stats(
                     ds=ds_split_for_statistics,

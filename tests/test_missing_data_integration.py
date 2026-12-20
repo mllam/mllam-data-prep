@@ -1,6 +1,6 @@
+import copy
 import tempfile
 from pathlib import Path
-import copy
 
 import numpy as np
 import pytest
@@ -108,12 +108,8 @@ def test_fill_value_and_missing_mask_in_dataset_pipeline():
             time=slice("1990-09-03T00:00", "1990-09-09T00:00")
         )
 
-        expected_mean = train_state.where(~train_mask).mean(
-            dim=["time", "grid_index"]
-        )
-        expected_std = train_state.where(~train_mask).std(
-            dim=["time", "grid_index"]
-        )
+        expected_mean = train_state.where(~train_mask).mean(dim=["time", "grid_index"])
+        expected_std = train_state.where(~train_mask).std(dim=["time", "grid_index"])
 
         xr.testing.assert_allclose(
             ds_output["state__train__mean"],
@@ -148,6 +144,7 @@ def test_drop_strategy_in_dataset_pipeline():
     finally:
         tmpdir.cleanup()
 
+
 def test_missing_dimension_mapping_is_checked_per_input():
     """Test that one input cannot omit a required mapping hidden by another."""
     tmpdir, config, input_config = create_config_with_missing_value()
@@ -169,6 +166,7 @@ def test_missing_dimension_mapping_is_checked_per_input():
 
     finally:
         tmpdir.cleanup()
+
 
 def test_interpolate_strategy_in_dataset_pipeline():
     """Test interpolation of an interior missing value along analysis_time."""
@@ -273,6 +271,7 @@ def test_missing_mask_survives_zarr_round_trip():
     finally:
         tmpdir.cleanup()
 
+
 def test_missing_mask_remains_boolean_after_domain_cropping():
     """Test that domain cropping preserves Boolean missing-data masks."""
     tmpdir = tempfile.TemporaryDirectory()
@@ -341,6 +340,7 @@ def test_missing_mask_remains_boolean_after_domain_cropping():
 
     finally:
         tmpdir.cleanup()
+
 
 def test_missing_mask_covers_all_inputs_sharing_target():
     """Test that a target mask includes every input contributing to that target."""
@@ -642,7 +642,6 @@ def test_drop_strategy_aligns_separate_output_targets():
         )
 
         state_input = next(iter(state_config.inputs.values()))
-        forcing_input = next(iter(forcing_config.inputs.values()))
 
         # Record expected retained samples and introduce a missing state value.
         with xr.open_zarr(state_input.path) as input_ds:
@@ -679,6 +678,7 @@ def test_drop_strategy_aligns_separate_output_targets():
 
     finally:
         tmpdir.cleanup()
+
 
 def test_drop_strategy_respects_output_coord_ranges():
     """Test that drop uses samples remaining after output coordinate selection."""

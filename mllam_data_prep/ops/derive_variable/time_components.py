@@ -28,11 +28,12 @@ def calculate_hour_of_day(time, component):
     """
     logger.info("Calculating hour of day")
 
-    # Get the hour of the day
+    # Get the hour of the day, including minutes and seconds so that sub-hourly
+    # time steps get different encodings
     if isinstance(time, xr.DataArray):
-        hour_of_day = time.dt.hour
+        hour_of_day = time.dt.hour + time.dt.minute / 60 + time.dt.second / 3600
     elif isinstance(time, datetime.datetime):
-        hour_of_day = time.hour
+        hour_of_day = time.hour + time.minute / 60 + time.second / 3600
     else:
         raise TypeError(
             "Expected an instance of xr.DataArray or datetime object,"

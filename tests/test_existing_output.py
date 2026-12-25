@@ -45,6 +45,33 @@ def test_handle_existing_dataset_always_overwrite(mock_config, mock_zarr_path):
         mock_rmtree.assert_called_once_with(mock_zarr_path)
 
 
+@pytest.mark.parametrize("overwrite", ["always", "on_config_change"])
+def test_existing_dataset_is_kept_when_creation_fails(
+    mock_config, mock_zarr_path, overwrite
+):
+    """
+    Test that the existing dataset is only deleted once the new one could be created.
+    """
+    ds = xr.Dataset(
+        attrs={"mdp_version": "v0.6.0", "creation_config": mock_config.to_yaml()}
+    )
+    ds.to_zarr(str(mock_zarr_path))
+    new_config = deepcopy(mock_config)
+    new_config.dataset_version = "v2.0.0"
+    config_path = mock_zarr_path.parent / "config.yaml"
+    new_config.to_yaml_file(config_path)
+
+    with patch.object(
+        create_dataset_module, "create_dataset", side_effect=ValueError("bad input")
+    ):
+        with pytest.raises(ValueError, match="bad input"):
+            create_dataset_zarr(
+                fp_config=config_path, fp_zarr=str(mock_zarr_path), overwrite=overwrite
+            )
+
+    assert xr.open_zarr(mock_zarr_path).attrs == ds.attrs
+
+
 def test_handle_existing_dataset_never_overwrite(mock_config, mock_zarr_path):
     config_path = mock_zarr_path.parent / "config.yaml"
     mock_config.to_yaml_file(config_path)

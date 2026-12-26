@@ -440,17 +440,12 @@ def create_dataset_zarr(
                 logger.info(
                     f"Differences between existing and new configuration:\n{diff_yaml}"
                 )
-                logger.info(f"Removing existing dataset at {fp_zarr}")
-                shutil.rmtree(fp_zarr)
             else:
                 logger.info(
                     f"Skipping creation of writing of dataset to {fp_zarr} as the configuration is unchanged"
                 )
                 return
-        elif overwrite == "always":
-            logger.info(f"Removing existing dataset at {fp_zarr}")
-            shutil.rmtree(fp_zarr)
-        else:
+        elif overwrite != "always":
             raise NotImplementedError(
                 f"Unsupported overwrite option {overwrite}. Options are 'always', 'never', or 'on_config_change'"
             )
@@ -459,6 +454,12 @@ def create_dataset_zarr(
         config=config,
         config_dir=Path(fp_config).resolve().parent,
     )
+
+    # Only remove the existing dataset now that the new one could be created, so
+    # that e.g. a mistake in the config doesn't leave the user without either
+    if fp_zarr.exists():
+        logger.info(f"Removing existing dataset at {fp_zarr}")
+        shutil.rmtree(fp_zarr)
 
     logger.info("Writing dataset to zarr")
 
